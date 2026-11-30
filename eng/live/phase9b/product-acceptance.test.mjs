@@ -54,6 +54,23 @@ function liveEnv() {
   };
 }
 
+test("failed preparation preserves its error after an already-cleaned runtime", async () => {
+  const result = await runTargetedGaps({
+    argv: ["--run-targeted-gaps"], env: liveEnv(),
+    dependencies: {
+      allocateLoopbackPort: async () => ({ host: "127.0.0.1", port: 45678 }),
+      createSession: () => ({
+        prepare: async () => { throw Object.assign(new Error(), { code: "BLOCKED_CODEX_AUTH" }); },
+        finish: async () => false
+      })
+    }
+  });
+  assert.equal(result.status, "FAIL");
+  assert.equal(result.errorCategory, "BLOCKED_CODEX_AUTH");
+  assert.equal(result.failureStage, "prepare");
+  assert.equal(result.cleaned, true);
+});
+
 function questionJson(isOther = true, secondLabel = "beta", isSecret = false) {
   return JSON.stringify([{
     header: "Choice",

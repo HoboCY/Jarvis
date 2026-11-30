@@ -29,6 +29,8 @@ import {
   verifyAuthMetadata
 } from "./codex-restart-probe.mjs";
 
+import { retainedCodexHome } from "./interactive.mjs";
+
 const THREAD_ID = "thread-a";
 const TURN_ID = "turn-a";
 const ITEM_ID = "item-a";
@@ -102,9 +104,9 @@ function readHistory(overrides = {}) {
   };
 }
 
-async function createAuthFixture(overrides = {}, targeted = false, finalCandidateSha) {
+async function createAuthFixture(overrides = {}, targeted = false, finalCandidateSha, baseDirectory) {
   const prefix = finalCandidateSha !== undefined ? "final-auth-phase9b-" : targeted ? "targeted-auth-phase9b-" : "protocol-auth-phase9b-";
-  const root = await mkdtemp(join(await realpath(tmpdir()), prefix));
+  const root = await mkdtemp(join(baseDirectory ?? await realpath(tmpdir()), prefix));
   const paths = {
     codexHome: join(root, "codex-home"),
     allowedRoot: join(root, "allowed-root"),
@@ -2036,6 +2038,30 @@ test("late current-process input after the bounded wait blocks the physical cont
     assert.equal(child.writes.length, writesBefore);
   } finally {
     await server.stop();
+  }
+});
+
+test("desktop accepts verified retained login in its private Application Support directory only", async () => {
+  const homeDirectory = await mkdtemp(join(await realpath(tmpdir()), "phase9b-home-"));
+  const managedRoot = join(homeDirectory, "Library", "Application Support", "JarvisPhase9B");
+  const options = { homeDirectory, repositoryRoot: process.cwd() };
+  try {
+    await mkdir(managedRoot, { recursive: true, mode: 0o700 });
+    const fixture = await createAuthFixture({}, true, undefined, managedRoot);
+    assert.equal(await retainedCodexHome(fixture.metadataPath, options), fixture.paths.codexHome);
+    const sha = "a".repeat(40);
+    const final = await createAuthFixture({}, false, sha, managedRoot);
+    assert.equal(await retainedCodexHome(final.metadataPath, { ...options, finalCandidateSha: sha }), final.paths.codexHome);
+    await assert.rejects(retainedCodexHome(final.metadataPath, { ...options, finalCandidateSha: "b".repeat(40) }));
+    const other = await createAuthFixture({}, true, undefined, homeDirectory);
+    await assert.rejects(retainedCodexHome(other.metadataPath, options), { code: "UNSAFE_TEMP_ROOT" });
+    await chmod(managedRoot, 0o755);
+    await assert.rejects(retainedCodexHome(fixture.metadataPath, options), { code: "UNSAFE_CODEX_HOME" });
+    await chmod(managedRoot, 0o700);
+    await rm(join(fixture.root, "targeted-auth-retention.json"));
+    await assert.rejects(retainedCodexHome(fixture.metadataPath, options), { code: PROBE_ERROR_CODES.AUTH_METADATA_INVALID });
+  } finally {
+    await rm(homeDirectory, { recursive: true, force: true });
   }
 });
 

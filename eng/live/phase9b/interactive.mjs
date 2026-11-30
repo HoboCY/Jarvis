@@ -76,6 +76,24 @@ export function createInteractiveSession(options = {}) {
   return new InteractiveSession(options);
 }
 
+export async function retainedCodexHome(metadataPath, { finalCandidateSha, homeDirectory = homedir(), repositoryRoot }) {
+  const auth = await verifyAuthMetadata(metadataPath, { finalCandidateSha });
+  if (finalCandidateSha === undefined ? !auth.reusableTargetedAuth : !auth.reusableFinalAuth) {
+    throw safeError("UNSAFE_CODEX_HOME", "Authentication retention is required.");
+  }
+  const managedRoot = join(homeDirectory, "Library", "Application Support", "JarvisPhase9B");
+  if (dirname(auth.runtimeRoot) === managedRoot) {
+    // This verified login is retained. Only the separate per-run temporary root is ever removed.
+    const owner = await lstat(managedRoot);
+    if (!owner.isDirectory() || owner.uid !== process.getuid?.() || (owner.mode & 0o777) !== 0o700) {
+      throw safeError("UNSAFE_CODEX_HOME", "Retained authentication storage is not private.");
+    }
+  } else {
+    await assertSafeTempRoot(auth.codexHome, { repositoryRoot, homeDirectory });
+  }
+  return auth.codexHome;
+}
+
 export class InteractiveSession {
   #options;
   #isolation;
@@ -217,14 +235,12 @@ export class InteractiveSession {
             || finalAuth && !/^[a-f0-9]{40}$/.test(options.finalCandidateSha ?? "")) {
           throw safeError("UNSAFE_CODEX_HOME", "Authentication source is ambiguous.");
         }
-        const authentication = await verifyAuthMetadata(
-          options.finalAuthMetadataPath ?? options.targetedAuthMetadataPath,
-          finalAuth ? { finalCandidateSha: options.finalCandidateSha } : {});
-        if (finalAuth ? authentication.reusableFinalAuth !== true : authentication.reusableTargetedAuth !== true) {
-          throw safeError("UNSAFE_CODEX_HOME", "Authentication retention is required.");
-        }
-        await assertSafeTempRoot(authentication.codexHome, { repositoryRoot: this.#isolation.root });
-        this.#isolation.runtimeEnvironment.CODEX_HOME = authentication.codexHome;
+        this.#isolation.runtimeEnvironment.CODEX_HOME = await retainedCodexHome(
+          options.finalAuthMetadataPath ?? options.targetedAuthMetadataPath, {
+            finalCandidateSha: finalAuth ? options.finalCandidateSha : undefined,
+            homeDirectory: options.homeDirectory ?? homedir(),
+            repositoryRoot: this.#isolation.root
+          });
       } else if (options.externalCodexHome !== undefined) {
         await adoptExternalCodexHome(options.externalCodexHome, this.#isolation, {
           allowedBinaryPath: options.codexPath ?? process.env.PHASE9B_CODEX_PATH

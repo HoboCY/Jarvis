@@ -644,8 +644,10 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     if (session !== undefined) {
       try {
         const finish = await session.finish();
-        cleaned = finish?.status === "FINISHED" || finish?.cleaned === true;
-        if (finish?.status !== "FINISHED") {
+        // prepare() removes its owned runtime on failure. A subsequent finish() then returns false.
+        const cleanedDuringPrepare = finish === false && status === "FAIL" && failureStage === "prepare";
+        cleaned = cleanedDuringPrepare || finish?.status === "FINISHED" || finish?.cleaned === true;
+        if (!cleanedDuringPrepare && finish?.status !== "FINISHED") {
           status = "FAIL";
           code = finish?.status === "LIVE_BUDGET_EXHAUSTED" ? "BUDGET_EXHAUSTED"
             : finish?.status === "FAIL" ? errorCode({ code: finish?.errorCategory }) : "CLEANUP_FAILED";
