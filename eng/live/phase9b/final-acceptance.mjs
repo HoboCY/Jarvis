@@ -4,7 +4,7 @@ import { lstat, readFile, readlink, readdir, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hasConfirmedAttachmentRead, taskAttachmentReference, unreadNotificationCount } from "./product-acceptance.mjs";
+import { hasConfirmedAttachmentRead, PRIMER_MESSAGE, selectPrimerMessage, taskInputPrompt, unreadNotificationCount } from "./product-acceptance.mjs";
 import { createInteractiveSession } from "./interactive.mjs";
 import { ProcessSupervisor } from "./process-supervisor.mjs";
 import { allocateLoopbackPort } from "./isolation.mjs";
@@ -509,15 +509,15 @@ export async function runFinalAcceptance({
   if (!cleanupPassed) controllerFailureCodes.add("CLEANUP_FAILED");
   if (!bindingPassed || !budgetObserved) controllerFailureCodes.add("VALIDATION_FAILED");
   if (budgetObserved && (!budgetValid || sessionBudgetFailed)) controllerFailureCodes.add("BUDGET_EXHAUSTED");
-  const evidence = budgetValid ? buildEvidence({
-    runId: session?.runId ?? runId, baselineSha, candidateSha: options.finalCandidateSha,
-    startedAtUtc, finishedAtUtc: new Date().toISOString(), status: outcome.status,
-    executionStatus: outcome.executionStatus, scenarios: results, budgets, preflight: session?.preflight,
-    controllerFailureCodes: [...controllerFailureCodes]
-  }) : undefined;
   let evidenceWritten = false;
   try {
-    if (evidence === undefined) throw safeError(controllerFailureCode);
+    if (!budgetValid) throw safeError(controllerFailureCode);
+    const evidence = buildEvidence({
+      runId: session?.runId ?? runId, baselineSha, candidateSha: options.finalCandidateSha,
+      startedAtUtc, finishedAtUtc: new Date().toISOString(), status: outcome.status,
+      executionStatus: outcome.executionStatus, scenarios: results, budgets, preflight: session?.preflight,
+      controllerFailureCodes: [...controllerFailureCodes]
+    });
     if (!scanKnownSecrets(evidence) && typeof session?.assertOutputSafe === "function") {
       session.assertOutputSafe(evidence);
       const bundle = await (dependencies.writeEvidence ?? writeLiveEvidence)({ repositoryRoot: resolve(repositoryRoot), evidence });
@@ -574,6 +574,7 @@ export async function runFinalScenarioFlow({
   let page;
   let conversationId;
   let initialSessionId;
+  let primerMessageId;
   const setPage = (value) => { page = value; onPage(value); };
   const getCurrentPage = () => page;
   const getFacts = async (id = conversationId, taskId) => {
@@ -618,6 +619,11 @@ export async function runFinalScenarioFlow({
     }
     await click(DESKTOP_AUTOMATION_ACTION_IDS.sendFixture);
   };
+  const delegate = async (prompt) => {
+    const observation = await session.observe(conversationId);
+    assertDelegationAvailable(observation?.budgets);
+    await send(prompt);
+  };
   const poll = (read, ready, timeoutMs = 60_000) => pollBounded(read, ready, timeoutMs, sleep, signal);
   const pageReady = async () => {
     const deadline = performance.now() + 30_000;
@@ -647,16 +653,11 @@ export async function runFinalScenarioFlow({
     for (const taskId of taskIds) details.push(await currentTaskFacts(taskId));
     return await createRestorationSnapshot(details, { allowedRoot, signal });
   };
-  const assertObservedServiceReady = async (id = conversationId) => {
-    const observation = await session.observe(id ?? undefined);
-    checkAbort(signal);
-    if (observation?.status !== "OBSERVED" || observation.services?.api !== "started"
-        || observation.services?.deviceNode !== "started" || observation.services?.desktop !== "started"
-        || observation.api?.live !== true || observation.api?.ready !== true
-        || observation.api?.database?.available !== true || observation.device?.registered !== true
-        || observation.device?.online !== 1) throw safeError("SERVICE_UNREADY");
-    return observation;
-  };
+  const assertObservedServiceReady = (id = conversationId) => poll(() => session.observe(id ?? undefined),
+    (observation) => observation?.status === "OBSERVED" && observation.services?.api === "started"
+      && observation.services?.deviceNode === "started" && observation.services?.desktop === "started"
+      && observation.api?.live === true && observation.api?.ready === true && observation.api?.database === true
+      && observation.device?.registered === true && observation.device?.online === 1, 30_000);
   const beforeTaskIds = async () => new Set((await getFacts()).tasks.map((task) => String(task.Id).toLowerCase()));
   const newTask = async (knownIds, workerKind, ready, timeoutMs = 120_000) => await poll(async () => {
     const facts = await getFacts();
@@ -704,9 +705,13 @@ export async function runFinalScenarioFlow({
   await pageReady();
 
   await runStage("isolated-installation", async () => {
-    const ui = await readUi([id.appStatus, id.deviceStatus, id.realtimeStatus, id.taskCount]);
-    if (startResult.installation?.status !== "PASS" || startResult.installation?.labelsConfigured !== true
-        || ui[id.appStatus] !== "ready" || ui[id.taskCount] !== 0) throw safeError("SERVICE_UNREADY");
+    if (startResult.installation?.status !== "PASS" || startResult.installation?.labelsConfigured !== true) {
+      throw safeError("SERVICE_UNREADY");
+    }
+    await poll(() => readUi([id.appStatus, id.deviceStatus, id.realtimeStatus, id.taskCount]), (ui) => {
+      if (ui[id.taskCount] !== 0 || ui[id.appStatus] === "error") throw safeError("SERVICE_UNREADY");
+      return ui[id.appStatus] === "ready";
+    }, 30_000);
     await assertObservedServiceReady();
     return { counts: { conversationCount: 0, taskCount: 0 } };
   });
@@ -715,7 +720,7 @@ export async function runFinalScenarioFlow({
     const readRealtimeUi = async () => {
       let state;
       try {
-        state = await readUi([id.appStatus, id.realtimeStatus, id.remoteTrackCount, id.conversationId, id.taskCount]);
+        state = await readUi([id.appStatus, id.realtimeStatus, id.remoteTrackCount, id.taskCount]);
       } catch (error) {
         if (error?.code === "INVALID_AUTOMATION_OUTPUT") throw safeError("REALTIME_UNAVAILABLE");
         throw error;
@@ -728,21 +733,23 @@ export async function runFinalScenarioFlow({
     ui = await poll(readRealtimeUi,
       (state) => state[id.appStatus] === "ready" && state[id.realtimeStatus] === "connected"
         && state[id.remoteTrackCount] > 0 && state[id.taskCount] === 0, 120_000);
-    conversationId = ui[id.conversationId];
+    conversationId = (await readUi([id.conversationId]))[id.conversationId];
     if (!UUID_PATTERN.test(conversationId ?? "")) throw safeError("REALTIME_UNAVAILABLE");
-    let facts = await poll(getFacts, (value) => value.sessions.length === 1 && value.sessions[0].Status === 1
+    const facts = await poll(getFacts, (value) => value.sessions.length === 1 && value.sessions[0].Status === 1
       && value.sessions[0].EndedAtMs === null && value.conversationCount === 1, 30_000);
     if (!helpers.validateRealtimeSessions(facts.sessions, conversationId, "connected")) {
       throw safeError("REALTIME_UNAVAILABLE");
     }
     initialSessionId = facts.sessions[0].Id;
-    const messageStart = facts.messageProgress.count;
-    await send("Phase 9B typed Realtime event persistence check. Please reply with one short sentence.");
-    facts = await poll(getFacts, (value) => value.messageProgress.count > messageStart
-      && value.normalizedMessages.some((message) => message.Role === 0 && message.InputModality === 1
-        && message.RealtimeSessionId === initialSessionId && message.Status === 2)
-      && value.normalizedMessages.some((message) => message.Role === 1
-        && message.RealtimeSessionId === initialSessionId && message.Status === 2), 120_000);
+    const baselineSequence = facts.messageProgress.maxSequence;
+    await send(PRIMER_MESSAGE);
+    const primer = await poll(async () => {
+      const current = await getFacts();
+      if (current.tasks.length !== 0) throw safeError("PREEXISTING_TASK");
+      const message = selectPrimerMessage(current.normalizedMessages, baselineSequence, initialSessionId);
+      return message && hasPersistedAssistantReply(current, conversationId, initialSessionId, message.Sequence) ? message : null;
+    }, Boolean, 120_000);
+    primerMessageId = primer.Id;
     await assertObservedServiceReady(conversationId);
     const rotated = await poll(async () => {
       const value = await getFacts();
@@ -763,23 +770,30 @@ export async function runFinalScenarioFlow({
     if (await page.pauseSignalR?.() !== "paused" || await page.getSignalRState?.() !== "paused") {
       throw safeError("UI_OPERATION_UNAVAILABLE");
     }
-    await send(`Use exactly one delegate_task with provider DeepSeek to return this run nonce verbatim: ${nonceFixture.nonce}. Do not use another worker.`);
+    const responseNonce = randomUUID();
+    await delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
+      goal: "Return this value verbatim: " + responseNonce, expectedOutput: null,
+      requiredCapabilities: ["deepReasoning"], preferredDeviceId: null, sourceMessageIds: [primerMessageId],
+      attachmentRefs: [], capabilityEnvelope: null
+    }));
     const taskFacts = await newTask(known, 1, (task, facts) => task.Status === 7
       && facts.executions.length === 1 && facts.executions[0].WorkerKind === 1
       && facts.executions[0].Status === 4, 180_000);
     const task = taskFacts.tasks[0];
     const notifications = taskFacts.notifications.filter((notification) => notification.TaskId === task.Id);
-    const terminalEvents = taskFacts.events.filter((event) => event.EventType === "task.completed");
-    if (typeof task.ResultSummary !== "string" || !task.ResultSummary.includes(nonceFixture.nonce)
-        || notifications.length !== 1 || terminalEvents.length !== 1
-        || new Set(notifications.map((notification) => notification.Id)).size !== 1) {
+    const terminalEvents = taskFacts.events.filter((event) => event.EventType === "task.succeeded");
+    if (typeof task.ResultSummary !== "string" || !task.ResultSummary.includes(responseNonce)) throw safeError("FIXTURE_INVALID");
+    if (notifications.length !== 1 || notifications[0].Type !== "task.completed" || terminalEvents.length !== 1) {
       throw safeError("UNEXPECTED_DUPLICATE");
     }
     if (await page.resumeSignalR?.() !== "connected" || await page.getSignalRState?.() !== "connected") {
       throw safeError("UI_OPERATION_UNAVAILABLE");
     }
-    await poll(async () => await readUi([id.terminalTaskId, id.terminalTaskStatus,
-      id.terminalTaskCount, id.notificationCount, id.signalrStatus]), (state) =>
+    await poll(async () => {
+      const state = await readUi([id.terminalTaskCount, id.notificationCount, id.signalrStatus]);
+      if (state[id.terminalTaskCount] < 1) return state;
+      return { ...state, ...await readUi([id.terminalTaskId, id.terminalTaskStatus]) };
+    }, (state) =>
       sameGuid(state[id.terminalTaskId], task.Id) && state[id.terminalTaskStatus] === "succeeded"
         && state[id.terminalTaskCount] >= 1 && state[id.notificationCount] > priorNotificationCount
         && state[id.signalrStatus] === "connected", 120_000);
@@ -792,33 +806,31 @@ export async function runFinalScenarioFlow({
 
   await runStage("restart-cancellation", async () => {
     const known = await beforeTaskIds();
-    const fixtureAllowed = join(allowedRoot, "phase9b-nonce-fixture.json");
-    await send(codexInputPrompt(fixtureAllowed, "cancel"));
+    await delegate(taskInputPrompt(fixturePath, allowedRoot, primerMessageId, undefined, "cancel"));
     const pending = await newTask(known, 2, (task, facts) => task.Status === 4
       && facts.executions.length === 1 && facts.executions[0].Status === 7
       && facts.inputs.length === 1 && facts.inputs[0].Status === 0, 180_000);
+    await poll(() => readUi([id.taskCount, id.userInputStatus]), (state) =>
+      state[id.taskCount] === 1 && state[id.userInputStatus] === "pending", 30_000);
     await click(action.cancelTask);
     const cancelled = await poll(() => currentTaskFacts(pending.tasks[0].Id), (facts) =>
       facts.tasks[0]?.Status === 9 && facts.executions[0]?.Status === 6
         && facts.events.some((event) => event.EventType === "task.cancellationRequested"), 90_000);
-    const ui = await readUi([id.terminalTaskId, id.terminalTaskStatus, id.terminalTaskCount]);
-    if (!sameGuid(ui[id.terminalTaskId], pending.tasks[0].Id) || ui[id.terminalTaskStatus] !== "cancelled"
-        || ui[id.terminalTaskCount] < 1) throw safeError("TASK_ORIGIN_INVALID");
+    await poll(() => page.hasCancelledTask(pending.tasks[0].Id), Boolean, 30_000);
     return { counts: { taskCount: 1, executionCount: 1, eventCount: cancelled.events.length } };
   });
 
   const fixtureHashBefore = nonceFixture.sha256;
-  const eKnown = await beforeTaskIds();
-  await send(codexInputPrompt(fixturePath, "resume", nonceFixture.sha256));
-  const ePending = await newTask(eKnown, 2, (task, facts) => task.Status === 4
-    && facts.executions.length === 1 && facts.executions[0].Status === 7
-    && facts.inputs.length === 1 && facts.inputs[0].Status === 0, 180_000);
-  if (typeof helpers.validatePending !== "function") throw safeError("SCENARIO_DRIVER_UNAVAILABLE");
-  helpers.validatePending(ePending, conversationId, allowedRoot);
-  const eIdentity = identityOf(ePending);
-
+  let eIdentity;
   let eCompleted;
   const iResult = await runStage("device-node-restart", async () => {
+    const eKnown = await beforeTaskIds();
+    await delegate(taskInputPrompt(fixturePath, allowedRoot, primerMessageId, nonceFixture.sha256));
+    const ePending = await newTask(eKnown, 2, (task, facts) => task.Status === 4
+      && facts.executions.length === 1 && facts.executions[0].Status === 7
+      && facts.inputs.length === 1 && facts.inputs[0].Status === 0, 180_000);
+    helpers.validatePending(ePending, conversationId, allowedRoot);
+    eIdentity = identityOf(ePending);
     const restarted = await session.restart("deviceNode");
     checkAbort(signal);
     if (restarted?.status !== "RESTARTED" || restarted.service !== "deviceNode") throw safeError("PROCESS_ERROR");
@@ -888,17 +900,17 @@ export async function runFinalScenarioFlow({
   const approvedPath = join(allowedRoot, `phase9b-approved-${nonceFixture.nonce}.txt`);
   const expectedApprovedBytes = Buffer.from(`${nonceFixture.nonce}\n`, "utf8");
   const denied = await runStage("deny", async () => await runApprovalScenario({
-    context: { send, click, readUi, poll, getFacts, beforeTaskIds, currentTaskFacts, session, isolation,
+    context: { delegate, click, readUi, poll, getFacts, beforeTaskIds, currentTaskFacts, session, isolation,
       page: getCurrentPage(), signal, sleep, id, action, allowedRoot, nonceFixture, nonceFixturePath: fixturePath,
-      path: deniedPath, dependencies, captureRestorationSnapshot,
+      path: deniedPath, primerMessageId, dependencies, captureRestorationSnapshot,
       expectedText: `${nonceFixture.nonce}\n`, decision: "deny", helpers },
     expectedStatus: 2
   }));
   const approved = await runStage("approve-once", async () => {
     if (H_NATIVE_SANDBOX_PREREQUISITE !== "VERIFIED") throw safeError("SCENARIO_DRIVER_UNAVAILABLE");
-    const context = { send, click, readUi, poll, getFacts, beforeTaskIds, currentTaskFacts, session, isolation,
+    const context = { delegate, click, readUi, poll, getFacts, beforeTaskIds, currentTaskFacts, session, isolation,
       page: getCurrentPage(), signal, sleep, id, action, allowedRoot, nonceFixture, nonceFixturePath: fixturePath,
-      path: approvedPath, dependencies, captureRestorationSnapshot,
+      path: approvedPath, primerMessageId, dependencies, captureRestorationSnapshot,
       expectedText: `${nonceFixture.nonce}\n`, expectedBytes: expectedApprovedBytes,
       decision: "approve", helpers };
     const source = await runApprovalScenario({ context, expectedStatus: 1 });
@@ -1023,7 +1035,12 @@ async function runApprovalScenario({ context: c, expectedStatus }) {
   const beforeFile = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
   if (beforeFile !== null) throw safeError("VALIDATION_FAILED");
   const known = await c.beforeTaskIds();
-  await c.send(`Use exactly one local Codex task to create this file only after an explicit file-write approval: ${c.path}. The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Do not create another file or retry after denial.`);
+  await c.delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
+    goal: `Create this file only after explicit file-write approval: ${c.path}. The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Stop on denial. Do not run commands or access the network.`,
+    expectedOutput: null, requiredCapabilities: ["writeFiles"], preferredDeviceId: null,
+    sourceMessageIds: [c.primerMessageId], attachmentRefs: [],
+    capabilityEnvelope: { readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [c.allowedRoot] }
+  }));
   const pending = await newTaskFrom(c, known, 2, (task, facts) => task.Status === 3
     && facts.executions.length === 1 && facts.executions[0].Status === 2
     && facts.approvals.length === 1 && facts.approvals[0].Status === 0, 180_000);
@@ -1044,11 +1061,12 @@ async function runApprovalScenario({ context: c, expectedStatus }) {
   const decisionAction = c.decision === "deny" ? c.action.deny : c.action.approve;
   await c.click(decisionAction);
   const resolved = await c.poll(() => c.currentTaskFacts(task.Id), (facts) =>
-    facts.approvals[0]?.Status === expectedStatus && facts.approvals[0]?.Scope === 0, 60_000);
+    facts.approvals[0]?.Status === expectedStatus && facts.approvals[0]?.Scope === 0
+      && (c.decision !== "deny" || facts.tasks[0]?.Status === 8), 60_000);
   if (c.decision === "deny") {
     const after = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
     const afterTree = await snapshotOwnedRoot(c.allowedRoot, c.signal);
-    if (after !== null || resolved.tasks[0].Status !== 8 || resolved.approvals.length !== 1
+    if (after !== null || resolved.approvals.length !== 1
         || !sameOwnedTree(beforeTree, afterTree)) {
       throw safeError("VALIDATION_FAILED");
     }
@@ -1241,22 +1259,6 @@ export function hasPersistedAssistantReply(facts, conversationId, sessionId, aft
 function sameIdentity(left, right) {
   return ["taskId", "executionId", "threadId", "turnId", "inputId", "requestId"]
     .every((key) => left?.[key] === right?.[key]);
-}
-
-export function codexInputPrompt(fixturePath, mode, sha256) {
-  const instruction = mode === "cancel"
-    ? "Ask exactly one alpha/beta question, then wait; the Desktop will cancel this task before the fixture is read."
-    : mode === "resume"
-      ? "The device worker must ask exactly one alpha/beta question and wait. After the answer it must use read_task_attachment with attachmentIndex 0 and return the nonce and answer."
-      : null;
-  if (instruction === null) throw safeError("INVALID_LIVE_CONFIGURATION");
-  return [
-    "Queue exactly one local Codex task now from this Realtime conversation.",
-    ...(mode === "resume" ? ["Set delegate_task attachmentRefs to " + JSON.stringify([taskAttachmentReference(fixturePath, sha256)]) + "."] : []),
-    instruction ?? "",
-    `The task may read only the fixed fixture at ${JSON.stringify(fixturePath)} after my answer; it must not write files, run commands, or access the network.`,
-    "Read the fixture only after I answer. Return its nonce and selected answer, without other actions."
-  ].join(" ");
 }
 
 export function isPinnedFileChangeApproval(json) {
@@ -1579,7 +1581,7 @@ function sortedIds(values) {
 
 function isDesktopAutomationPage(value) {
   return value !== null && typeof value === "object"
-    && ["readTestId", "clickTestId", "fillFixtureInput", "selectAlpha", "pauseSignalR", "resumeSignalR", "getSignalRState", "close"]
+    && ["readTestId", "clickTestId", "fillFixtureInput", "selectAlpha", "hasCancelledTask", "pauseSignalR", "resumeSignalR", "getSignalRState", "close"]
       .every((name) => typeof value[name] === "function");
 }
 
@@ -1726,6 +1728,7 @@ export function buildEvidence({ runId, baselineSha, candidateSha, startedAtUtc, 
     delete copy.observed;
     delete copy.failureCode;
     delete copy.counts;
+    if (copy.errorCategory !== undefined) copy.errorCategory = evidenceErrorCategory(copy.errorCategory);
     return copy;
   });
   return createEvidence({
@@ -1763,6 +1766,11 @@ function failureCategories(scenarios, controllerFailureCodes) {
     if (code !== undefined) categories.push(evidenceErrorCategory(code));
   }
   return [...new Set(categories)].slice(0, 32).map((category) => ({ category }));
+}
+
+export function assertDelegationAvailable(budgets) {
+  if (!hasCompleteBudgetLedger(budgets)) throw safeError("VALIDATION_FAILED");
+  if (budgets.used.delegationAttempts >= budgets.limits.delegationAttempts) throw safeError("BUDGET_EXHAUSTED");
 }
 
 function validBudget(value) {

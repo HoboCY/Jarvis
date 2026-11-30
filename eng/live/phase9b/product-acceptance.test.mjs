@@ -1782,7 +1782,7 @@ test("database facts keep multi-task summaries bounded and expose only selected 
     const insertTask = db.prepare("INSERT INTO Tasks VALUES (?,?,?,?,?,?,?,?,?)");
     const envelope = JSON.stringify({ readFiles: true, writeFiles: false, runCommands: false, network: false, allowedRoots: [allowedRoot] });
     insertTask.run(selectedTaskId, conversation, "11111111-1111-4111-8111-111111111112", 2, 7, "codex_turn_failed", envelope, "private result summary", 10);
-    insertTask.run(secondTaskId, conversation, "11111111-1111-4111-8111-111111111113", 2, 7, null, envelope, "other private result", 20);
+    insertTask.run(secondTaskId, conversation, "11111111-1111-4111-8111-111111111113", 1, 7, null, null, "other private result", 20);
     db.prepare("INSERT INTO Messages VALUES (?,?,?,?,?,?,?,?,?,?)").run(
       "11111111-1111-4111-8111-111111111112", "client-request-user", conversation,
       "11111111-1111-4111-8111-111111111111", 1, 0, 1, null, 2, markerText
@@ -1813,7 +1813,13 @@ test("database facts keep multi-task summaries bounded and expose only selected 
       selectedTaskId, "task.completed", "completed", null, 4
     );
     db.prepare("INSERT INTO TaskEvents VALUES (?,?,?,?,?)").run(
+      secondTaskId, "task.succeeded", null, "private-responses-event", 1
+    );
+    db.prepare("INSERT INTO TaskEvents VALUES (?,?,?,?,?)").run(
       selectedTaskId, "task.failed", "failed", "private-task-failed-payload-marker", 5
+    );
+    db.prepare("INSERT INTO TaskEvents VALUES (?,?,?,?,?)").run(
+      selectedTaskId, "task.cancellationRequested", "cancel", "private-cancel-payload", 6
     );
     db.prepare("INSERT INTO Approvals VALUES (?,?,?,?,?,?,?,?)").run(
       selectedApprovalId, selectedTaskId, selectedExecutionId, 1, 0, 0,
@@ -1856,12 +1862,16 @@ test("database facts keep multi-task summaries bounded and expose only selected 
     assert.equal(selected.events.filter((event) => event.PayloadJson !== undefined).length, 2);
     assert.equal(selected.events.some((event) => event.ClientEventId === "initial-start" && Object.hasOwn(event, "PayloadJson")), false);
     assert.equal(selected.events.some((event) => event.EventType === "task.failed" && Object.hasOwn(event, "PayloadJson")), false);
+    assert.deepEqual(selected.events.find((event) => event.EventType === "task.cancellationRequested"),
+      { EventType: "task.cancellationRequested", ClientEventId: "cancel" });
     assert.equal(validateContinuationAudit(selected.events, selected.inputs[0], selected.executions[0]), true);
     assert.equal(selected.normalizedMessages.length, 2);
     assert.deepEqual(Object.keys(selected.normalizedMessages[0]).sort(), [
       "Id", "InputModality", "IsTypedSubmission", "OutputModality", "RealtimeSessionId", "Role", "Sequence", "Status"
     ]);
-    const serialized = JSON.stringify({ summary, selected });
+    const response = await readDatabaseFacts({ databasePath, conversationId: conversation, taskId: secondTaskId, allowedRoot });
+    assert.deepEqual(response.events, [{ EventType: "task.succeeded", ClientEventId: null }]);
+    const serialized = JSON.stringify({ summary, selected, response });
     assert.equal(serialized.includes(markerText), false);
     assert.equal(serialized.includes("client-request-user"), false);
     assert.equal(serialized.includes(markerNotification), false);
@@ -1927,9 +1937,15 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
     }
   };
   let observerRoots = [observerRoot];
+  const terminalCards = [[taskId, "succeeded"], [executionId, "cancelled"]].map(([id, status]) => ({
+    querySelector(selector) {
+      return { textContent: selector === '[data-testid="phase9b-terminal-task-id"]' ? id : status };
+    }
+  }));
   const document = {
     querySelectorAll(selector) {
       if (selector === ".sr-only[aria-hidden=\"true\"]") return observerRoots;
+      if (selector === '[data-testid="phase9b-terminal-task-list"] [data-testid="phase9b-terminal-task"]') return terminalCards;
       assert.equal(selector, "[data-testid]");
       return [...observerNodes, ...visibleNodes];
     }
@@ -1979,6 +1995,10 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
     assert.equal(await page.readTestId("phase9b-approval-status"), "pending");
     assert.equal(await page.readTestId("phase9b-artifact-count"), 1);
     assert.equal(await page.readTestId("phase9b-artifact-sha256"), fixtureSha);
+    assert.equal(await page.hasCancelledTask(taskId), false);
+    assert.equal(await page.hasCancelledTask(executionId.toUpperCase()), true);
+    assert.equal(await page.hasCancelledTask(inputId), false);
+    await assert.rejects(page.hasCancelledTask("invalid"), { code: "TASK_ORIGIN_INVALID" });
     await page.clickTestId("phase9b-cancel-task");
     await page.clickTestId("phase9b-approve");
     await page.clickTestId("phase9b-deny");

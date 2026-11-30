@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { sha256File } from "../../scripts/release-manifest.mjs";
 import {
   assertFrozenCandidate,
+  assertDelegationAvailable,
   buildEvidence,
   classifyFinalAcceptance,
-  codexInputPrompt,
   createArtifactBinding,
   createFinalScenarioEvidence,
   createRestorationSnapshot,
@@ -29,6 +29,8 @@ import {
   runFinalAcceptance,
   sameArtifactBinding
 } from "./final-acceptance.mjs";
+
+import { taskInputPrompt } from "./product-acceptance.mjs";
 
 const candidateSha = "a".repeat(40);
 const ids = [
@@ -61,6 +63,14 @@ test("final gate and final auth reject the targeted-auth contract", () => {
     { code: "INVALID_LIVE_CONFIGURATION" });
   assert.throws(() => finalSessionOptions({ ...env, PHASE9B_FINAL_CANDIDATE_SHA: "bad" }),
     { code: "INVALID_LIVE_CONFIGURATION" });
+});
+
+test("delegation stops at the ledger limit before submitting another Realtime message", () => {
+  const atLimit = fullBudget();
+  atLimit.used.delegationAttempts = atLimit.limits.delegationAttempts;
+  assert.doesNotThrow(() => assertDelegationAvailable(fullBudget()));
+  assert.throws(() => assertDelegationAvailable(atLimit), { code: "BUDGET_EXHAUSTED" });
+  assert.throws(() => assertDelegationAvailable(undefined), { code: "VALIDATION_FAILED" });
 });
 
 test("the candidate must be clean and match the approved branch and SHA", () => {
@@ -139,6 +149,23 @@ test("A rejects any persisted global message progress before connecting Desktop"
   assert.deepEqual(results, []);
 });
 
+test("A waits for the desktop to finish connecting and accepts the real database health projection", async (t) => {
+  const fixture = await makeScenarioFlowFixture(t, { realtimeStatuses: ["connected", "error"] });
+  const results = [];
+  const args = fixture.flowArgs(results);
+  const attach = args.dependencies.connectDesktop;
+  let appReads = 0;
+  args.dependencies.connectDesktop = async (...values) => {
+    const page = await attach(...values);
+    const read = page.readTestId.bind(page);
+    page.readTestId = async (id) => id === "phase9b-app-status" && appReads++ === 0 ? "starting" : await read(id);
+    return page;
+  };
+  await assert.rejects(runFinalScenarioFlow(args), { code: "REALTIME_UNAVAILABLE" });
+  assert.ok(appReads >= 2);
+  assert.equal(results[0].status, "PASS");
+});
+
 test("B waits while connecting, clicks only disconnected once, and fails fast on error or unknown state", async (t) => {
   for (const testCase of [
     { statuses: ["connected", "connected", "error"], expectedClicks: [], expectedReads: 3 },
@@ -203,12 +230,16 @@ test("the prompt modes never disclose the fixture nonce", () => {
   const nonce = "123e4567-e89b-42d3-a456-426614174099";
   const fixturePath = "/private/tmp/phase9b-nonce-fixture.json";
   for (const mode of ["cancel", "resume"]) {
-    const prompt = codexInputPrompt(fixturePath, mode, "a".repeat(64));
+    const prompt = taskInputPrompt(fixturePath, "/private/tmp", uuid(12), "a".repeat(64), mode);
+    const args = JSON.parse(prompt.split("delegate_task arguments: ")[1]);
+    assert.deepEqual(args.sourceMessageIds, [uuid(12)]);
+    assert.deepEqual(args.capabilityEnvelope, { readFiles: true, writeFiles: false, runCommands: false, network: false, allowedRoots: ["/private/tmp"] });
+    assert.equal(args.attachmentRefs.length, mode === "resume" ? 1 : 0);
     assert.equal(prompt.includes("#sha256=" + "a".repeat(64)), mode === "resume");
     assert.equal(prompt.includes(nonce), false);
-    assert.equal(prompt.includes(fixturePath), true);
+    assert.equal(prompt.includes(fixturePath), mode === "resume");
   }
-  assert.throws(() => codexInputPrompt(fixturePath, nonce), { code: "INVALID_LIVE_CONFIGURATION" });
+  assert.throws(() => taskInputPrompt(fixturePath, "/private/tmp", uuid(12), "a".repeat(64), nonce), { code: "INVALID_LIVE_CONFIGURATION" });
 });
 
 test("J snapshot rejects same-count approval changes and same-basename artifact substitution", async (t) => {
@@ -286,6 +317,23 @@ test("cleanup failures remain in evidence even if every A-J scenario passed", ()
   assert.deepEqual(cleanupAndBindingFailure.errors, [
     { category: "CLEANUP_FAILED" }, { category: "VALIDATION_FAILED" }
   ]);
+});
+
+test("stopped evidence retains scenario statuses and maps internal errors into the evidence schema", () => {
+  const now = new Date();
+  const scenarios = ids.map((id, index) => index === 0
+    ? createFinalScenarioEvidence(id, { observed: true, status: "FAIL", errorCategory: "SERVICE_UNREADY" }, now)
+    : { id, status: "UNVERIFIED", startedAtUtc: now.toISOString(), finishedAtUtc: now.toISOString(),
+        durationMs: 0, errorCategory: "SERVICE_UNREADY", observed: false });
+  const evidence = buildEvidence({
+    runId: randomUUID(), baselineSha: "b".repeat(40), candidateSha, startedAtUtc: now.toISOString(),
+    finishedAtUtc: now.toISOString(), status: "LIVE_PARTIAL", executionStatus: "STOPPED",
+    scenarios, budgets: fullBudget(), controllerFailureCode: "SERVICE_UNREADY"
+  });
+  assert.equal(evidence.scenarios[0].status, "FAIL");
+  assert.ok(evidence.scenarios.slice(1).every((s) => s.status === "UNVERIFIED"));
+  assert.ok(evidence.scenarios.every((s) => s.errorCategory === "PROCESS_ERROR"));
+  assert.deepEqual(evidence.errors, [{ category: "PROCESS_ERROR" }]);
 });
 
 test("I is BLOCKED only for the persisted fail-closed continuation outcome", () => {
@@ -609,6 +657,7 @@ async function makeScenarioFlowFixture(t, {
     async clickTestId(testId) { clicks.push(testId); },
     async fillFixtureInput() { return true; },
     async selectAlpha() { return true; },
+    async hasCancelledTask() { return false; },
     async pauseSignalR() { return "paused"; },
     async resumeSignalR() { return "connected"; },
     async getSignalRState() { return "connected"; },
@@ -622,7 +671,7 @@ async function makeScenarioFlowFixture(t, {
       return {
         status: "OBSERVED",
         services: { api: "started", deviceNode: "started", desktop: "started" },
-        api: { live: true, ready: true, database: { available: true } },
+        api: { live: true, ready: true, database: true },
         device: { registered: true, online: 1 }
       };
     }

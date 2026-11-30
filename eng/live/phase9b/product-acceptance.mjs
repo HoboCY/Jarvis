@@ -20,7 +20,7 @@ const FIXTURE_NAME = "phase9b-nonce-fixture.json";
 const ROTATION_AFTER_MS = 40_000;
 const MAX_REALTIME_CONNECTIONS = 4;
 const CONTINUITY_MESSAGE = "Phase 9B restored conversation continuity check. Reply briefly without delegating any task.";
-const PRIMER_MESSAGE = "A local device task will ask me to choose alpha or beta before it reads its assigned fixture. Keep this read-only context for my next request. For this message only, acknowledge it briefly in text.";
+export const PRIMER_MESSAGE = "A local device task will ask me to choose alpha or beta before it reads its assigned fixture. Keep this read-only context for my next request. For this message only, acknowledge it briefly in text.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAFE_ERRORS = new Set([
   "BLOCKED_CODEX_AUTH", "BLOCKED_PROVIDER_ACCESS", "BLOCKED_PROVIDER_CONFIG",
@@ -218,11 +218,13 @@ export function taskAttachmentReference(path, sha256) {
   reference.hash = "sha256=" + sha256;
   return reference.href;
 }
-function promptFor(path, allowedRoot, primerMessageId, sha256) {
-  const goal = "Before any other action, use the native request_user_input tool to ask exactly one question with id choice, "
+export function taskInputPrompt(path, allowedRoot, primerMessageId, sha256, mode = "resume") {
+  if (!["resume", "cancel"].includes(mode) || !UUID.test(primerMessageId)) throw fail("INVALID_LIVE_CONFIGURATION");
+  const question = "Before any other action, use the native request_user_input tool to ask exactly one question with id choice, "
     + "isSecret false, and exactly the options alpha followed by beta. Use those exact labels without a Recommended suffix. "
-    + "Omit autoResolutionMs because an explicit answer is required. Wait for my explicit answer. After the answer, read only the fixture file at "
-    + JSON.stringify(path) + " using read_task_attachment with attachmentIndex 0 and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
+    + "Omit autoResolutionMs because an explicit answer is required. Wait for my explicit answer.";
+  const goal = mode === "cancel" ? question + " No further action is required before cancellation."
+    : question + " After the answer, read only the fixture file at " + JSON.stringify(path) + " using read_task_attachment with attachmentIndex 0 and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
     + "access the network, request approval, or take any other action.";
   const argumentsJson = JSON.stringify({
     goal,
@@ -230,7 +232,7 @@ function promptFor(path, allowedRoot, primerMessageId, sha256) {
     requiredCapabilities: ["localFiles"],
     preferredDeviceId: null,
     sourceMessageIds: [primerMessageId],
-    attachmentRefs: [taskAttachmentReference(path, sha256)],
+    attachmentRefs: mode === "resume" ? [taskAttachmentReference(path, sha256)] : [],
     capabilityEnvelope: {
       readFiles: true,
       writeFiles: false,
@@ -454,7 +456,7 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     const primerMessageId = primer.message.Id;
     if (!UUID.test(primerMessageId)) throw fail("TASK_ORIGIN_INVALID", "primer-id-invalid");
 
-    if (await page.fillFixtureInput(promptFor(fixturePath, allowedRoot, primerMessageId, beforeHash)) !== true) {
+    if (await page.fillFixtureInput(taskInputPrompt(fixturePath, allowedRoot, primerMessageId, beforeHash)) !== true) {
       throw fail("UI_OPERATION_UNAVAILABLE");
     }
     await clickUi(driver, ACTION.send);
@@ -1486,7 +1488,7 @@ export async function readDatabaseFacts({ databasePath, conversationId, taskId }
     const rawEvents = [
       ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId,CASE WHEN EventType='task.failed' THEN NULL ELSE PayloadJson END AS PayloadJson FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType IN ('codex.turn.starting','codex.turn.started','task.failed') ORDER BY Sequence LIMIT 128").all(selectedTaskId)),
       ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId,PayloadJson FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType='codex.progress' AND ClientEventId GLOB 'codex-attachment-read:*' ORDER BY Sequence LIMIT 128").all(selectedTaskId)),
-      ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType='task.completed' ORDER BY Sequence LIMIT 128").all(selectedTaskId))
+      ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType IN ('task.completed','task.succeeded','task.cancellationRequested') ORDER BY Sequence LIMIT 128").all(selectedTaskId))
     ];
     if (rawEvents.length > 128) throw fail("DATABASE_OBSERVATION_FAILED");
     const events = rawEvents.map((event) => {
@@ -1679,6 +1681,18 @@ class FixedDesktopPage {
       "const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(n[0]," +
       JSON.stringify(value) + ");n[0].dispatchEvent(new Event('input',{bubbles:true}));" +
       "n[0].dispatchEvent(new Event('change',{bubbles:true}));return n[0].value===" + JSON.stringify(value) + "})()";
+    return await this.#evaluate(expression) === true;
+  }
+  async hasCancelledTask(taskId) {
+    if (!UUID.test(taskId ?? "")) throw fail("TASK_ORIGIN_INVALID");
+    const expression = `(() => {
+      const cards = document.querySelectorAll('[data-testid="phase9b-terminal-task-list"] [data-testid="phase9b-terminal-task"]');
+      if (cards.length > 128) return false;
+      return Array.from(cards).filter(card =>
+        card.querySelector('[data-testid="phase9b-terminal-task-id"]')?.textContent?.toLowerCase() === ${JSON.stringify(taskId.toLowerCase())}
+        && card.querySelector('[data-testid="phase9b-terminal-task-status"]')?.textContent === "cancelled"
+      ).length === 1;
+    })()`;
     return await this.#evaluate(expression) === true;
   }
   async selectAlpha() {
