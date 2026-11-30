@@ -1474,10 +1474,12 @@ export async function readDatabaseFacts({ databasePath, conversationId, taskId }
       ? copySqliteRows(taskDetailStatement.all(conversationId, selectedTaskId)) : tasks;
     if (detailedTasks.length !== 1) throw fail("DATABASE_OBSERVATION_FAILED");
     const executions = copySqliteRows(db.prepare(
-      "SELECT Id,TaskId,WorkerKind,Status,CodexThreadId,CodexTurnId,ArtifactManifestJson FROM TaskExecutions WHERE TaskId=? COLLATE NOCASE ORDER BY StartedAtMs,Id"
+      "SELECT e.Id,e.TaskId,e.WorkerKind,e.Status,e.CodexThreadId,e.CodexTurnId,e.ArtifactManifestJson,e.DeviceId," +
+      "d.Status AS DeviceStatus,d.LastSeenAtMs AS DeviceLastSeenAtMs FROM TaskExecutions e " +
+      "LEFT JOIN Devices d ON d.Id=e.DeviceId WHERE e.TaskId=? COLLATE NOCASE ORDER BY e.StartedAtMs,e.Id"
     ).all(selectedTaskId));
     const inputs = copySqliteRows(db.prepare(
-      "SELECT Id,TaskId,ExecutionId,RequestId,ThreadId,TurnId,QuestionsJson,AnswersJson,Status FROM TaskUserInputRequests WHERE TaskId=? COLLATE NOCASE ORDER BY CreatedAtMs,Id"
+      "SELECT Id,TaskId,ExecutionId,RequestId,RequestIdIsString,ThreadId,TurnId,QuestionsJson,AnswersJson,Status FROM TaskUserInputRequests WHERE TaskId=? COLLATE NOCASE ORDER BY CreatedAtMs,Id"
     ).all(selectedTaskId));
     const notifications = copySqliteRows(db.prepare(
       "SELECT Id,TaskId,Type,Status,ApprovalId FROM Notifications WHERE TaskId=? COLLATE NOCASE ORDER BY CreatedAtMs,Id LIMIT 256"
@@ -1692,6 +1694,33 @@ class FixedDesktopPage {
         card.querySelector('[data-testid="phase9b-terminal-task-id"]')?.textContent?.toLowerCase() === ${JSON.stringify(taskId.toLowerCase())}
         && card.querySelector('[data-testid="phase9b-terminal-task-status"]')?.textContent === "cancelled"
       ).length === 1;
+    })()`;
+    return await this.#evaluate(expression) === true;
+  }
+  async hasPendingInput(identity) {
+    return await this.#onPendingInput(identity, "return true;");
+  }
+  async answerPendingInput(identity, signal) {
+    checkAbort(signal);
+    if (!await this.#onPendingInput(identity, `return (${selectControlledAlpha.toString()})(button.closest('form'));`)) return false;
+    checkAbort(signal);
+    return await this.#onPendingInput(identity, "button.click(); return true;");
+  }
+  async #onPendingInput({ taskId, requestId, requestIdIsString }, action) {
+    if (!UUID.test(taskId ?? "") || typeof requestId !== "string" || !requestId.length || requestId.length > 200
+        || typeof requestIdIsString !== "boolean") throw fail("USER_INPUT_INVALID");
+    const expression = `(() => {
+      const buttons = Array.from(document.querySelectorAll('button[data-testid="phase9b-answer-input"]'));
+      const matching = buttons.filter(button => {
+        const form = button.closest('form');
+        return form?.dataset.taskId?.toLowerCase() === ${JSON.stringify(taskId.toLowerCase())}
+          && form.dataset.requestId === ${JSON.stringify(requestId)}
+          && form.dataset.requestIdIsString === ${JSON.stringify(String(requestIdIsString))};
+      });
+      if (matching.length !== 1) return false;
+      const button = matching[0];
+      if (button.disabled || button.getAttribute('aria-busy') === 'true') return false;
+      ${action}
     })()`;
     return await this.#evaluate(expression) === true;
   }

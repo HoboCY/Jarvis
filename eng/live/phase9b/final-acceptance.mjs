@@ -482,7 +482,9 @@ export async function runFinalAcceptance({
   }
   results.sort((left, right) => SCENARIO_IDS.indexOf(left.id) - SCENARIO_IDS.indexOf(right.id));
   const budgets = finishResult?.budgets;
-  const cleanupPassed = finishResult?.status === "FINISHED" && finishResult?.removed === true;
+  const cleanupPassed = finishResult?.status === "LIVE_BUDGET_EXHAUSTED"
+    ? finishResult.cleaned === true && finishResult.cleanupErrorCategory === undefined
+    : finishResult?.status === "FINISHED" && finishResult.removed === true;
   const bindingPassed = sameArtifactBinding(beforeBinding, launchBinding)
     && sameArtifactBinding(launchBinding, afterBinding)
     && afterState?.clean === true && afterState?.candidateSha === options.finalCandidateSha;
@@ -830,33 +832,27 @@ export async function runFinalScenarioFlow({
     const restarted = await session.restart("deviceNode");
     checkAbort(signal);
     if (restarted?.status !== "RESTARTED" || restarted.service !== "deviceNode") throw safeError("PROCESS_ERROR");
+    const restartedAtMs = Date.now();
     const recovered = await poll(async () => {
-      const [facts, observation, state] = await Promise.all([
-        currentTaskFacts(eIdentity.taskId), session.observe(conversationId),
-        readUi([id.taskCount, id.userInputStatus, id.deviceStatus])
+      const [facts, observation] = await Promise.all([
+        currentTaskFacts(eIdentity.taskId), session.observe(conversationId)
       ]);
-      const unsupported = isPersistedUnresumableContinuation(facts, eIdentity)
-        && observation.services?.deviceNode === "started" && observation.device?.registered === true
-        && observation.device?.online === 1 && state[id.userInputStatus] !== "pending"
-        && state[id.deviceStatus] === "online";
-      if (unsupported) return { kind: "unsupported", facts, state };
-      return facts.inputs[0]?.Status === 0 && sameIdentity(eIdentity, identityOf(facts))
-        && observation.services?.deviceNode === "started" && observation.device?.registered === true
-        && observation.device?.online === 1 && state[id.userInputStatus] === "pending"
-        && state[id.deviceStatus] === "online" ? { kind: "pending", facts, state } : null;
+      if (observation.services?.deviceNode !== "started") return null;
+      const kind = await recoveredTaskInput(facts, eIdentity, restartedAtMs, page);
+      return kind ? { kind, facts } : null;
     }, Boolean, 120_000);
     if (recovered.kind === "unsupported") throw safeError("CODEX_PENDING_INTERACTION_NOT_RESUMABLE");
     helpers.validatePending(recovered.facts, conversationId, allowedRoot);
-    if (typeof page?.selectAlpha !== "function" || await page.selectAlpha() !== true) {
+    if (await page.answerPendingInput(eIdentity, signal) !== true) {
       throw safeError("UI_OPERATION_UNAVAILABLE");
     }
-    await click(action.answerInput);
     eCompleted = await poll(() => currentTaskFacts(eIdentity.taskId), (facts) =>
       facts.tasks[0]?.Status === 7 && facts.executions[0]?.Status === 4
         && facts.inputs[0]?.Status === 1 && facts.executions[0]?.CodexTurnId !== eIdentity.turnId, 300_000);
     helpers.validateCompleted(eCompleted, eIdentity, conversationId, allowedRoot);
     const completedIdentity = identityOf(eCompleted);
     if (completedIdentity.taskId !== eIdentity.taskId || completedIdentity.executionId !== eIdentity.executionId
+        || !sameGuid(completedIdentity.deviceId, eIdentity.deviceId)
         || completedIdentity.threadId !== eIdentity.threadId || completedIdentity.inputId !== eIdentity.inputId
         || completedIdentity.requestId !== eIdentity.requestId || completedIdentity.turnId === eIdentity.turnId
         || eCompleted.events.filter((event) => event.EventType === "task.completed").length !== 1) {
@@ -1207,11 +1203,25 @@ function identityOf(facts) {
   const task = facts?.tasks?.[0];
   const execution = facts?.executions?.[0];
   const input = facts?.inputs?.[0];
-  if (!task || !execution) throw safeError("TASK_ORIGIN_INVALID");
+  if (!task || !UUID_PATTERN.test(execution?.DeviceId ?? "") || ![0, 1].includes(input?.RequestIdIsString)) {
+    throw safeError("TASK_ORIGIN_INVALID");
+  }
   return {
-    taskId: task.Id, executionId: execution.Id, threadId: execution.CodexThreadId,
-    turnId: execution.CodexTurnId, inputId: input?.Id, requestId: input?.RequestId
+    taskId: task.Id, executionId: execution.Id, deviceId: execution.DeviceId, threadId: execution.CodexThreadId,
+    turnId: execution.CodexTurnId, inputId: input.Id, requestId: input.RequestId, requestIdIsString: input.RequestIdIsString === 1
   };
+}
+
+export async function recoveredTaskInput(facts, identity, restartedAtMs, page) {
+  if (facts.tasks.length !== 1 || facts.executions.length !== 1 || facts.inputs.length !== 1) return null;
+  const execution = facts.executions[0];
+  if (!sameGuid(execution.DeviceId, identity.deviceId) || execution.DeviceStatus !== 0
+      || !Number.isSafeInteger(execution.DeviceLastSeenAtMs) || execution.DeviceLastSeenAtMs <= restartedAtMs
+      || !sameIdentity(identity, identityOf(facts))) return null;
+  if (isPersistedUnresumableContinuation(facts, identity)) {
+    return await page.readTestId(DESKTOP_AUTOMATION_TEST_IDS.userInputStatus) === "ready" ? "unsupported" : null;
+  }
+  return facts.inputs[0].Status === 0 && await page.hasPendingInput(identity) ? "pending" : null;
 }
 
 export function isPersistedUnresumableContinuation(facts, identity) {
@@ -1253,7 +1263,7 @@ export function hasPersistedAssistantReply(facts, conversationId, sessionId, aft
 }
 
 function sameIdentity(left, right) {
-  return ["taskId", "executionId", "threadId", "turnId", "inputId", "requestId"]
+  return ["taskId", "executionId", "threadId", "turnId", "inputId", "requestId", "requestIdIsString"]
     .every((key) => left?.[key] === right?.[key]);
 }
 
@@ -1577,7 +1587,8 @@ function sortedIds(values) {
 
 function isDesktopAutomationPage(value) {
   return value !== null && typeof value === "object"
-    && ["readTestId", "clickTestId", "fillFixtureInput", "selectAlpha", "hasCancelledTask", "pauseSignalR", "resumeSignalR", "getSignalRState", "close"]
+    && ["readTestId", "clickTestId", "fillFixtureInput", "hasPendingInput", "answerPendingInput", "hasCancelledTask",
+      "pauseSignalR", "resumeSignalR", "getSignalRState", "close"]
       .every((name) => typeof value[name] === "function");
 }
 

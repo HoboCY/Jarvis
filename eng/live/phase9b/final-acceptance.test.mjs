@@ -24,6 +24,7 @@ import {
   manifestContains,
   priorApprovalReplayIsIsolated,
   readFrozenArtifactBinding,
+  recoveredTaskInput,
   runFinalScenarioFlow,
   sameRestorationSnapshot,
   runFinalAcceptance,
@@ -336,20 +337,48 @@ test("stopped evidence retains scenario statuses and maps internal errors into t
   assert.deepEqual(evidence.errors, [{ category: "PROCESS_ERROR" }]);
 });
 
-test("I is BLOCKED only for the persisted fail-closed continuation outcome", () => {
+test("I checks a post-restart heartbeat from the original executor before the desktop input", async () => {
+  const identity = { taskId: uuid(1), executionId: uuid(2), deviceId: uuid(3), inputId: uuid(4),
+    threadId: "thread-fixed", turnId: "turn-fixed", requestId: "3", requestIdIsString: false };
+  const execution = { Id: identity.executionId, DeviceId: identity.deviceId, DeviceStatus: 0,
+    DeviceLastSeenAtMs: 101, CodexThreadId: identity.threadId, CodexTurnId: identity.turnId };
+  const facts = { tasks: [{ Id: identity.taskId }], executions: [execution], inputs: [{
+    Id: identity.inputId, RequestId: identity.requestId, RequestIdIsString: 0, Status: 0
+  }], events: [], notifications: [] };
+  let displayed = true;
+  let reads = 0;
+  const page = { async hasPendingInput(expected) {
+    assert.deepEqual(expected, identity);
+    reads += 1;
+    return displayed;
+  } };
+  for (const other of [
+    { DeviceId: uuid(5) }, { DeviceStatus: 1 }, { DeviceLastSeenAtMs: 100 }, { DeviceLastSeenAtMs: null }
+  ]) assert.equal(await recoveredTaskInput({ ...facts, executions: [{ ...execution, ...other }] }, identity, 100, page), null);
+  assert.equal(reads, 0);
+  assert.equal(await recoveredTaskInput(facts, identity, 100, page), "pending");
+  displayed = false;
+  assert.equal(await recoveredTaskInput(facts, identity, 100, page), null);
+  assert.equal(reads, 2);
+});
+
+test("I is BLOCKED only for the persisted fail-closed continuation outcome", async () => {
   const identity = {
     taskId: "123e4567-e89b-42d3-a456-426614174001",
     executionId: "123e4567-e89b-42d3-a456-426614174002",
     inputId: "123e4567-e89b-42d3-a456-426614174003",
     requestId: "request-fixed",
+    requestIdIsString: true,
+    deviceId: uuid(21),
     threadId: "thread-fixed",
     turnId: "turn-fixed"
   };
   const facts = {
     tasks: [{ Id: identity.taskId, Status: 8 }],
-    executions: [{ Id: identity.executionId, CodexThreadId: identity.threadId, CodexTurnId: identity.turnId, Status: 5 }],
+    executions: [{ Id: identity.executionId, CodexThreadId: identity.threadId, CodexTurnId: identity.turnId, Status: 5,
+      DeviceId: identity.deviceId, DeviceStatus: 0, DeviceLastSeenAtMs: 101 }],
     inputs: [{ Id: identity.inputId, TaskId: identity.taskId, ExecutionId: identity.executionId,
-      RequestId: identity.requestId, ThreadId: identity.threadId, TurnId: identity.turnId, Status: 2 }],
+      RequestId: identity.requestId, RequestIdIsString: 1, ThreadId: identity.threadId, TurnId: identity.turnId, Status: 2 }],
     events: [{ EventType: "task.failed" }],
     notifications: [
       { Type: "task.needsUserInput", Status: 3 },
@@ -357,6 +386,9 @@ test("I is BLOCKED only for the persisted fail-closed continuation outcome", () 
     ]
   };
   assert.equal(isPersistedUnresumableContinuation(facts, identity), true);
+  assert.equal(await recoveredTaskInput(facts, identity, 100, { readTestId: async () => "ready" }), "unsupported");
+  assert.equal(await recoveredTaskInput(facts, identity, 100, { readTestId: async () => "pending" }), null);
+  assert.equal(await recoveredTaskInput(facts, identity, 101, {}), null);
   assert.equal(isPersistedUnresumableContinuation({
     ...facts, inputs: [{ ...facts.inputs[0], Status: 0 }]
   }, identity), false);
@@ -458,9 +490,10 @@ test("an abort at prepare drains once and an invalid final budget never writes e
   assert.equal(result.evidenceWritten, false);
 });
 
-test("a budget-exhausted finish is recorded even when its ledger is within limits and cleanup also fails", async () => {
+test("a budget-exhausted finish records the actual cleanup outcome independently", async () => {
   const frozen = { schemaVersion: 1, candidateSha, entries: [], fingerprint: "c".repeat(64) };
   let writtenEvidence;
+  let cleaned = false;
   const session = {
     runId: uuid(45),
     isolation: { directories: {
@@ -470,10 +503,13 @@ test("a budget-exhausted finish is recorded even when its ledger is within limit
     preflight: { checks: {} },
     prepare: async () => ({ status: "PREPARED" }),
     start: async () => ({ status: "STARTED", installation: { status: "PASS", labelsConfigured: true } }),
-    finish: async () => ({ status: "LIVE_BUDGET_EXHAUSTED", removed: false, budgets: fullBudget() }),
+    finish: async () => ({
+      status: "LIVE_BUDGET_EXHAUSTED", cleaned, budgets: fullBudget(),
+      ...(cleaned ? {} : { cleanupErrorCategory: "CLEANUP_FAILED" })
+    }),
     assertOutputSafe: () => {}
   };
-  const result = await runFinalAcceptance({
+  const run = () => runFinalAcceptance({
     argv: ["--run-final-acceptance"], env: authEnv(),
     repositoryRoot: "/private/tmp/jarvis-final-controller",
     dependencies: {
@@ -492,6 +528,7 @@ test("a budget-exhausted finish is recorded even when its ledger is within limit
       validateEvidence: async () => {}
     }
   });
+  const result = await run();
   assert.equal(result.status, "LIVE_BUDGET_EXHAUSTED");
   assert.equal(result.failureCode, "BUDGET_EXHAUSTED");
   assert.equal(result.cleanupPassed, false);
@@ -500,6 +537,13 @@ test("a budget-exhausted finish is recorded even when its ledger is within limit
   assert.equal(result.evidenceWritten, true);
   assert.ok(writtenEvidence.errors.some((error) => error.category === "BUDGET_EXHAUSTED"));
   assert.ok(writtenEvidence.errors.some((error) => error.category === "CLEANUP_FAILED"));
+  cleaned = true;
+  const drained = await run();
+  assert.equal(drained.status, "LIVE_BUDGET_EXHAUSTED");
+  assert.equal(drained.failureCode, "BUDGET_EXHAUSTED");
+  assert.equal(drained.cleanupPassed, true);
+  assert.ok(writtenEvidence.errors.some((error) => error.category === "BUDGET_EXHAUSTED"));
+  assert.ok(!writtenEvidence.errors.some((error) => error.category === "CLEANUP_FAILED"));
 });
 
 test("evidence write failure cannot leave a passing result without its fixed failure code", async () => {
@@ -662,6 +706,8 @@ async function makeScenarioFlowFixture(t, {
     async fillFixtureInput() { return true; },
     async selectAlpha() { return true; },
     async hasCancelledTask() { return false; },
+    async hasPendingInput() { return false; },
+    async answerPendingInput() { return false; },
     async pauseSignalR() { return "paused"; },
     async resumeSignalR() { return "connected"; },
     async getSignalRState() { return "connected"; },

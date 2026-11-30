@@ -409,7 +409,8 @@ function TaskUserInputForm({
   };
 
   return (
-    <form className="task-input-form" onSubmit={event => {
+    <form className="task-input-form" data-task-id={task.id} data-request-id={pending.requestId}
+      data-request-id-is-string={pending.requestIdIsString} onSubmit={event => {
       event.preventDefault();
       void submit();
     }}>

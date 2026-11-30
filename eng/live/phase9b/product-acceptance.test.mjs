@@ -1767,10 +1767,11 @@ test("database facts keep multi-task summaries bounded and expose only selected 
         Sequence INTEGER, Role INTEGER, InputModality INTEGER, OutputModality INTEGER, Status INTEGER, Text TEXT);
       CREATE TABLE Tasks (Id TEXT, ConversationId TEXT, CreatedByMessageId TEXT, WorkerKind INTEGER, Status INTEGER,
         ErrorCode TEXT, CapabilityEnvelopeJson TEXT, ResultSummary TEXT, CreatedAtMs INTEGER);
+      CREATE TABLE Devices (Id TEXT PRIMARY KEY, Status INTEGER, LastSeenAtMs INTEGER);
       CREATE TABLE TaskExecutions (Id TEXT, TaskId TEXT, WorkerKind INTEGER, Status INTEGER, CodexThreadId TEXT,
-        CodexTurnId TEXT, ArtifactManifestJson TEXT, StartedAtMs INTEGER);
+        CodexTurnId TEXT, ArtifactManifestJson TEXT, StartedAtMs INTEGER, DeviceId TEXT);
       CREATE TABLE TaskUserInputRequests (Id TEXT, TaskId TEXT, ExecutionId TEXT, RequestId TEXT, ThreadId TEXT,
-        TurnId TEXT, QuestionsJson TEXT, AnswersJson TEXT, Status INTEGER, CreatedAtMs INTEGER);
+        TurnId TEXT, QuestionsJson TEXT, AnswersJson TEXT, Status INTEGER, CreatedAtMs INTEGER, RequestIdIsString INTEGER);
       CREATE TABLE TaskEvents (TaskId TEXT, EventType TEXT, ClientEventId TEXT, PayloadJson TEXT, Sequence INTEGER);
       CREATE TABLE Approvals (Id TEXT, TaskId TEXT, ExecutionId TEXT, Kind INTEGER, Status INTEGER, Scope INTEGER,
         RequestedActionJson TEXT, CreatedAtMs INTEGER);
@@ -1791,13 +1792,17 @@ test("database facts keep multi-task summaries bounded and expose only selected 
       "11111111-1111-4111-8111-111111111114", null, conversation,
       "11111111-1111-4111-8111-111111111111", 2, 1, null, 1, 2, markerText
     );
-    db.prepare("INSERT INTO TaskExecutions VALUES (?,?,?,?,?,?,?,?)").run(
+    const executorId = "aaaaaaaa-1111-4111-8111-111111111111";
+    const insertDevice = db.prepare("INSERT INTO Devices VALUES (?,?,?)");
+    insertDevice.run(executorId, 0, 75);
+    insertDevice.run("aaaaaaaa-2222-4222-8222-222222222222", 0, 900);
+    db.prepare("INSERT INTO TaskExecutions VALUES (?,?,?,?,?,?,?,?,?)").run(
       selectedExecutionId, selectedTaskId, 2, 4, "thread-fixed", "turn-after",
-      JSON.stringify([{ Path: allowedRoot + "/result.txt", Size: 4, Sha256: "a".repeat(64) }]), 30
+      JSON.stringify([{ Path: allowedRoot + "/result.txt", Size: 4, Sha256: "a".repeat(64) }]), 30, executorId
     );
-    db.prepare("INSERT INTO TaskUserInputRequests VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    db.prepare("INSERT INTO TaskUserInputRequests VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
       selectedInputId, selectedTaskId, selectedExecutionId, "request-fixed", "thread-fixed", "turn-before",
-      questionJson(), JSON.stringify({ choice: { answers: ["alpha"] } }), 1, 40
+      questionJson(), JSON.stringify({ choice: { answers: ["alpha"] } }), 1, 40, 1
     );
     db.prepare("INSERT INTO TaskEvents VALUES (?,?,?,?,?)").run(
       selectedTaskId, "codex.turn.starting", "initial-start", JSON.stringify({ note: markerInitialEvent }), 1
@@ -1851,7 +1856,11 @@ test("database facts keep multi-task summaries bounded and expose only selected 
     assert.equal(selected.tasks[0].ResultSummary, "private result summary");
     assert.equal(selected.tasks[0].ErrorCode, "codex_turn_failed");
     assert.equal(selected.executions[0].ArtifactManifestJson.includes("result.txt"), true);
+    assert.equal(selected.executions[0].DeviceId, executorId);
+    assert.equal(selected.executions[0].DeviceStatus, 0);
+    assert.equal(selected.executions[0].DeviceLastSeenAtMs, 75);
     assert.equal(selected.inputs[0].QuestionsJson.includes("alpha"), true);
+    assert.equal(selected.inputs[0].RequestIdIsString, 1);
     assert.equal(selected.inputs[0].AnswersJson.includes("alpha"), true);
     assert.equal(selected.approvals[0].RequestedActionJson.includes("result.txt"), true);
     assert.deepEqual(Object.keys(selected.approvals[0]).sort(), [
@@ -1937,6 +1946,20 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
     }
   };
   let observerRoots = [observerRoot];
+  const inputIdentity = { taskId, requestId: "3", requestIdIsString: false };
+  class Select {
+    options = [{ value: "" }, { value: "alpha" }, { value: "beta" }];
+    get value() { return this.selection; }
+    set value(value) { this.selection = value; }
+    dispatchEvent() {}
+  }
+  const choice = new Select();
+  const pendingForm = { dataset: { taskId, requestId: "3", requestIdIsString: "false" },
+    querySelectorAll: selector => selector === "select" ? [choice] : [] };
+  let submissions = 0;
+  const pendingButton = { closest: () => pendingForm, disabled: false, getAttribute: () => null,
+    click() { assert.equal(choice.value, "alpha"); submissions += 1; } };
+  let pendingButtons = [pendingButton];
   const terminalCards = [[taskId, "succeeded"], [executionId, "cancelled"]].map(([id, status]) => ({
     querySelector(selector) {
       return { textContent: selector === '[data-testid="phase9b-terminal-task-id"]' ? id : status };
@@ -1944,6 +1967,7 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
   }));
   const document = {
     querySelectorAll(selector) {
+      if (selector === 'button[data-testid="phase9b-answer-input"]') return pendingButtons;
       if (selector === ".sr-only[aria-hidden=\"true\"]") return observerRoots;
       if (selector === '[data-testid="phase9b-terminal-task-list"] [data-testid="phase9b-terminal-task"]') return terminalCards;
       assert.equal(selector, "[data-testid]");
@@ -1974,7 +1998,7 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
           const command = JSON.parse(serialized);
           let result = {};
           if (command.method === "Runtime.evaluate") {
-            const value = runInNewContext(command.params.expression, { document });
+            const value = runInNewContext(command.params.expression, { document, Event });
             result = { result: { type: typeof value, value } };
           }
           queueMicrotask(() => {
@@ -1999,6 +2023,17 @@ test("fixed desktop page reads terminal state from the hidden observer and permi
     assert.equal(await page.hasCancelledTask(executionId.toUpperCase()), true);
     assert.equal(await page.hasCancelledTask(inputId), false);
     await assert.rejects(page.hasCancelledTask("invalid"), { code: "TASK_ORIGIN_INVALID" });
+    assert.equal(await page.hasPendingInput(inputIdentity), true);
+    assert.equal(await page.hasPendingInput({ ...inputIdentity, taskId: executionId }), false);
+    assert.equal(await page.hasPendingInput({ ...inputIdentity, requestId: "4" }), false);
+    assert.equal(await page.hasPendingInput({ ...inputIdentity, requestIdIsString: true }), false);
+    assert.equal(await page.answerPendingInput({ ...inputIdentity, requestId: "4" }), false);
+    pendingButtons = [pendingButton, pendingButton];
+    assert.equal(await page.hasPendingInput(inputIdentity), false);
+    pendingButtons = [pendingButton];
+    assert.equal(submissions, 0);
+    assert.equal(await page.answerPendingInput(inputIdentity), true);
+    assert.equal(submissions, 1);
     await page.clickTestId("phase9b-cancel-task");
     await page.clickTestId("phase9b-approve");
     await page.clickTestId("phase9b-deny");
