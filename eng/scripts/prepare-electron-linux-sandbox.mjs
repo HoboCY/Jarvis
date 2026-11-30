@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const desktopRoot = resolve(repositoryRoot, "src/clients/desktop");
 const requiredSandboxBasename = "chrome-sandbox";
-const requiredElectronVersion = "44.0.0";
+const requiredElectronVersion = "44.9.1";
 
 function fail(message) {
   throw new Error(message);
