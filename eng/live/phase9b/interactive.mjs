@@ -202,7 +202,9 @@ export class InteractiveSession {
         || (options.userSecretsPath !== undefined && !isAbsolute(options.userSecretsPath))) {
         throw safeError("INVALID_PROVIDER_CONFIG", "An absolute private provider source is required.");
       }
-      this.#budget = createBudgetTracker(options.budgetOptions);
+      const finalAcceptance = options.finalAcceptance === true && options.finalAuthMetadataPath !== undefined
+        && isAbsolute(options.artifactBindingPath ?? "");
+      this.#budget = createBudgetTracker(options.budgetOptions, finalAcceptance);
       this.#preflight = options.preflightResult ?? await runPreflight({
         repositoryRoot: options.repositoryRoot ?? process.cwd(),
         homeDirectory: options.homeDirectory ?? homedir(),
@@ -259,6 +261,7 @@ export class InteractiveSession {
         runId: this.#isolation.runId,
         initialUsed: { providerRequests: this.#providerPreflightCalls },
         limits: this.#budget.snapshot().limits,
+        finalAcceptance,
         onFatal: (category) => this.#handleAdmissionFatal(category)
       });
       this.#privatePaths.admissionDescriptorPath = this.#admission.descriptorPath;

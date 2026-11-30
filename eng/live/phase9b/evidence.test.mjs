@@ -119,6 +119,20 @@ test("executionStatus is optional for history, constrained to COMPLETE or STOPPE
   }
 });
 
+test("the higher delegation limit applies only to a final A–J evidence bundle", () => {
+  const original = validEvidence();
+  const budgets = { limits: { ...original.budgets.limits, delegationAttempts: 6 },
+    used: { ...original.budgets.used, delegationAttempts: 6 } };
+  const scenarios = REQUIRED_SCENARIO_IDS.map(id => ({ ...original.scenarios[0], id }));
+  assert.doesNotThrow(() => validEvidence({ budgets, scenarios, executionStatus: "STOPPED" }));
+  for (const input of [{ budgets }, { budgets, scenarios }, { budgets, executionStatus: "STOPPED" },
+    { budgets, scenarios: [...scenarios.slice(1), scenarios[1]], executionStatus: "COMPLETE" }]) {
+    assert.throws(() => validEvidence(input), { code: "INVALID_EVIDENCE" });
+  }
+  assert.throws(() => validEvidence({ budgets: { ...budgets, used: { ...budgets.used, delegationAttempts: 7 } },
+    scenarios, executionStatus: "STOPPED" }), { code: "INVALID_EVIDENCE" });
+});
+
 test("final native pending-interaction blocker is a bounded evidence category", () => {
   assert.doesNotThrow(() => validEvidence({
     scenarios: [{

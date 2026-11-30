@@ -248,7 +248,10 @@ eligible source.
 ## Budgets and current acceptance boundary
 
 The hard limits are 12 provider requests, 4 Realtime connections, 2 Realtime
-tool-call attempts, 5 Codex tasks, and 2 retries. The provider preflight count
+tool-call attempts, 5 Codex tasks, and 2 retries for ordinary and targeted runs.
+The frozen A–J matrix allows 6 delegation attempts: C and D each delegate one task,
+E/F/I share one, G delegates one, and H needs two approval tasks. All other limits
+are the same. The provider preflight count
 is seeded explicitly (for example, `PHASE9B_PROVIDER_PREFLIGHT_CALLS=2`) in
 the durable per-run admission ledger. Startup performs a capacity check for
 the packaged Desktop path; it does not reserve requests that have not happened.

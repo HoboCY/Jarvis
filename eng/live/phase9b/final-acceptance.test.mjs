@@ -57,7 +57,7 @@ test("final gate and final auth reject the targeted-auth contract", () => {
   assert.equal(finalAcceptanceGate(["--run-final-acceptance"], { ...env, PHASE9BR_OFFLINE_DESKTOP_GATES_PASSED: "0" }), false);
   assert.equal(finalSessionOptions(env).useLaunchd, true);
   assert.deepEqual(finalSessionOptions(env).budgetOptions, {
-    providerRequests: 12, realtimeConnections: 4, delegationAttempts: 2, codexTasks: 5, retries: 2
+    providerRequests: 12, realtimeConnections: 4, delegationAttempts: 6, codexTasks: 5, retries: 2
   });
   assert.throws(() => finalSessionOptions({ ...env, PHASE9B_TARGETED_AUTH_METADATA: "/private/tmp/targeted.json" }),
     { code: "INVALID_LIVE_CONFIGURATION" });
@@ -524,7 +524,11 @@ test("evidence write failure cannot leave a passing result without its fixed fai
       readBaselineSha: async () => "b".repeat(40),
       allocateLoopbackPort: async () => ({ host: "127.0.0.1", port: 43210 }),
       createDesktopProcessCapture: () => ({ spawnProcess: () => {}, getCurrent: () => undefined }),
-      createSession: () => session,
+      createSession: (options) => {
+        assert.equal(options.finalAcceptance, true);
+        assert.equal(options.budgetOptions.delegationAttempts, 6);
+        return session;
+      },
       runFinalScenarioFlow: async ({ results }) => {
         for (const id of ids) results.push(createFinalScenarioEvidence(id, { observed: true, status: "PASS" }));
         return { stopped: false, normalQuitPassed: true };
@@ -727,7 +731,7 @@ function restorationFacts(identity, artifactPath, artifactHash, artifactSize, ap
 
 function fullBudget(overrides = {}) {
   return {
-    limits: { providerRequests: 12, realtimeConnections: 4, delegationAttempts: 2, codexTasks: 5, retries: 2 },
+    limits: { providerRequests: 12, realtimeConnections: 4, delegationAttempts: 6, codexTasks: 5, retries: 2 },
     used: { providerRequests: 3, realtimeConnections: 2, delegationAttempts: 1, codexTasks: 4, retries: 0, ...overrides }
   };
 }

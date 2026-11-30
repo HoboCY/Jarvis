@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConfirmedAttachmentRead, PRIMER_MESSAGE, selectPrimerMessage, taskInputPrompt, unreadNotificationCount } from "./product-acceptance.mjs";
+import { FINAL_ACCEPTANCE_BUDGETS } from "./budgets.mjs";
 import { createInteractiveSession } from "./interactive.mjs";
 import { ProcessSupervisor } from "./process-supervisor.mjs";
 import { allocateLoopbackPort } from "./isolation.mjs";
@@ -146,13 +147,7 @@ export function finalSessionOptions(env, repositoryRoot = process.cwd()) {
     securityRemediationStatus: SECURITY_STATUS,
     preflightProviderCalls,
     useLaunchd: true,
-    budgetOptions: {
-      providerRequests: 12,
-      realtimeConnections: 4,
-      delegationAttempts: 2,
-      codexTasks: 5,
-      retries: 2
-    }
+    budgetOptions: FINAL_ACCEPTANCE_BUDGETS
   };
 }
 
@@ -409,6 +404,7 @@ export async function runFinalAcceptance({
     capture = captureDesktop(options.desktopExecutablePath, dependencies.spawnProcess);
     options.processSupervisor = new ProcessSupervisor({ spawnProcess: capture.spawnProcess });
 
+    options.finalAcceptance = true;
     session = (dependencies.createSession ?? createInteractiveSession)(options);
     if (signal?.aborted) throw safeError("INTERRUPTED");
     const prepared = await session.prepare();
@@ -1779,7 +1775,7 @@ function validBudget(value) {
 }
 
 function hasCompleteBudgetLedger(value) {
-  const expected = { providerRequests: 12, realtimeConnections: 4, delegationAttempts: 2, codexTasks: 5, retries: 2 };
+  const expected = FINAL_ACCEPTANCE_BUDGETS;
   if (!plainObject(value) || !plainObject(value.limits) || !plainObject(value.used)) return false;
   const keys = Object.keys(expected).sort().join(",");
   return Object.keys(value.limits).sort().join(",") === keys
@@ -1789,9 +1785,8 @@ function hasCompleteBudgetLedger(value) {
 }
 
 function exceededBudget(value) {
-  const limits = { providerRequests: 12, realtimeConnections: 4, delegationAttempts: 2, codexTasks: 5, retries: 2 };
   return value?.used !== null && typeof value?.used === "object"
-    && Object.entries(limits).some(([key, limit]) => Number.isSafeInteger(value.used[key]) && value.used[key] > limit);
+    && Object.entries(FINAL_ACCEPTANCE_BUDGETS).some(([key, limit]) => Number.isSafeInteger(value.used[key]) && value.used[key] > limit);
 }
 
 function budgetValues(value) {

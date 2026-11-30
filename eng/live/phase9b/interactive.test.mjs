@@ -390,18 +390,21 @@ for (const authenticationKind of ["targeted", "final"]) {
     const roots = [];
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        const finalAcceptance = authenticationKind === "final" && attempt === 0;
         const session = createInteractiveSession({ repositoryRoot: fixture.repositoryRoot,
           homeDirectory: fixture.homeDirectory, baseDirectory: fixture.baseDirectory,
           desktopAppPath: fixture.desktopAppPath, providerConfig: fixtureProvider,
           preflightResult: fixturePreflight(),
           ...(authenticationKind === "final"
-            ? { finalAuthMetadataPath: metadataPath, finalCandidateSha }
+            ? { finalAuthMetadataPath: metadataPath, finalCandidateSha, artifactBindingPath: join(authRoot, "binding.json"),
+              finalAcceptance, budgetOptions: finalAcceptance ? { delegationAttempts: 6 } : {} }
             : { targetedAuthMetadataPath: metadataPath }),
           codexPath: join(fixture.root, "missing-controlled-executable") });
         try {
           assert.equal((await session.prepare()).status, "PREPARED");
           roots.push(session.isolation.root);
           assert.equal(session.isolation.runtimeEnvironment.CODEX_HOME, codexHome);
+          assert.equal(session.budget.snapshot().limits.delegationAttempts, finalAcceptance ? 6 : 2);
           const device = JSON.parse(await readFile(session.privatePaths.deviceConfigPath, "utf8"));
           assert.equal(device.DeviceNode.CodexHome, codexHome);
           await assert.rejects(session.start(), error => error.code === "CODEX_PATH_REQUIRED");

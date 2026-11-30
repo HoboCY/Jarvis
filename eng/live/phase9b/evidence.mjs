@@ -12,7 +12,7 @@ import {
   stat
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { DEFAULT_BUDGETS } from "./budgets.mjs";
+import { DEFAULT_BUDGETS, FINAL_ACCEPTANCE_BUDGETS } from "./budgets.mjs";
 import { sanitizeDesktopAutomationOutput } from "./desktop-automation.mjs";
 
 const SCHEMA_VERSION = 1;
@@ -182,13 +182,16 @@ export function validateEvidence(evidence) {
   validatePlatform(evidence.platform);
   validateToolchain(evidence.toolchain);
   validateProvider(evidence.provider);
-  validateBudgets(evidence.budgets);
   if (!Array.isArray(evidence.scenarios) || evidence.scenarios.length === 0 || evidence.scenarios.length > 32) {
     throw invalidEvidence();
   }
   for (const scenario of evidence.scenarios) {
     validateScenario(scenario, evidence.provider);
   }
+  const scenarioIds = new Set(evidence.scenarios.map(scenario => scenario.id));
+  const fullMatrix = evidence.scenarios.length === REQUIRED_SCENARIO_IDS.length
+    && REQUIRED_SCENARIO_IDS.every(id => scenarioIds.has(id));
+  validateBudgets(evidence.budgets, fullMatrix && evidence.executionStatus !== undefined ? FINAL_ACCEPTANCE_BUDGETS : DEFAULT_BUDGETS);
   if (!Array.isArray(evidence.artifacts) || evidence.artifacts.length > 128) {
     throw invalidEvidence();
   }
@@ -247,10 +250,7 @@ export function validateEvidence(evidence) {
     throw invalidEvidence();
   }
   if (evidence.status === "PASS") {
-    const scenarioIds = new Set(evidence.scenarios.map((scenario) => scenario.id));
-    if (evidence.scenarios.length !== REQUIRED_SCENARIO_IDS.length
-        || scenarioIds.size !== REQUIRED_SCENARIO_IDS.length
-        || REQUIRED_SCENARIO_IDS.some((id) => !scenarioIds.has(id))
+    if (!fullMatrix
         || evidence.scenarios.some((scenario) => scenario.status !== "PASS")
         || evidence.errors.length !== 0) {
       throw invalidEvidence();
@@ -432,7 +432,7 @@ function validateSecurityRemediation(value) {
   validateSecurityRemediationStatus(value.status);
 }
 
-function validateBudgets(value) {
+function validateBudgets(value, maximum) {
   assertPlainObject(value);
   assertExactKeys(value, ["limits", "used"]);
   for (const field of ["limits", "used"]) {
@@ -440,7 +440,7 @@ function validateBudgets(value) {
     assertExactKeys(value[field], BUDGET_KEYS);
     for (const key of BUDGET_KEYS) {
       const amount = value[field][key];
-      if (!Number.isSafeInteger(amount) || amount < 0 || amount > DEFAULT_BUDGETS[key]) {
+      if (!Number.isSafeInteger(amount) || amount < 0 || amount > maximum[key]) {
         throw invalidEvidence();
       }
     }

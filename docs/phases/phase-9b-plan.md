@@ -541,8 +541,10 @@ commands and results in the acceptance report.
   plists, Renderer state, logs, evidence, or committed files.
 - Do not print the generated local bearer, salt, device bootstrap credential or test nonce.
   Use a run-specific Desktop application name to isolate its safeStorage Keychain entry.
-- Limit paid provider requests to 12, Realtime connections to 4, delegation attempts to 2,
-  and Codex tasks to 5. Enforce bounded scenario and whole-run timeouts. Stop on exhaustion.
+- Limit paid provider requests to 12, Realtime connections to 4, Codex tasks to 5 and retries to 2.
+  Ordinary and targeted runs allow 2 delegation attempts. The frozen final A–J matrix allows 6
+  for C, D, the shared E/F/I task, G and H’s two approval tasks. Stop on exhaustion. Keep both
+  per-scenario and whole-run timeouts.
 - Record bounded statuses, counts, durations, versions, code SHAs and Jarvis UUIDs. Hash
   only validated external provider/Codex identifiers and controlled artifacts. For arbitrary
   process output record only fixed observed/suppressed booleans, never its length or hash.
