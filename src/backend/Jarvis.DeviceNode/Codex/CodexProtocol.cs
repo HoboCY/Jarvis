@@ -21,6 +21,7 @@ public static class CodexProtocolMethods
     public const string TurnInterrupt = "turn/interrupt";
     public const string ProcessExited = "process/exited";
     public const string ServerRequestResolved = "serverRequest/resolved";
+    public const string DynamicToolCall = "item/tool/call";
     public const string ToolRequestUserInput = "item/tool/requestUserInput";
 
     public static readonly IReadOnlySet<string> ServerApprovalRequests = new HashSet<string>(StringComparer.Ordinal)
@@ -253,6 +254,8 @@ public sealed record CodexRuntimeOptions(
 
     public CapabilityPolicy? Policy { get; init; }
 
+    public bool OfferTaskAttachmentRead { get; init; }
+
     public string? CodexHome { get; init; }
 
     public CodexTaskPermissionProfile? PermissionProfile { get; init; }
@@ -460,7 +463,7 @@ public sealed class CodexAppServerClient : ICodexRuntime
             clientInfo = new { name = "jarvis-device-node", title = "Jarvis Device Node", version = "phase-4" },
             capabilities = new
             {
-                experimentalApi = false,
+                experimentalApi = options.OfferTaskAttachmentRead,
                 requestAttestation = false,
                 optOutNotificationMethods = new[]
                 {
@@ -499,6 +502,10 @@ public sealed class CodexAppServerClient : ICodexRuntime
             ["approvalPolicy"] = "on-request",
             ["developerInstructions"] = BuildCapabilityInstructions(policy)
         };
+        if (options.OfferTaskAttachmentRead)
+        {
+            parameters["dynamicTools"] = new JsonArray(CodexTaskAttachment.Specification());
+        }
         var response = await SendRequestAsync(CodexProtocolMethods.ThreadStart, parameters, cancellationToken);
         return ParseThreadResponse(response, profile.Id);
     }

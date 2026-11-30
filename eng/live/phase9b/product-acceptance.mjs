@@ -42,7 +42,7 @@ const TASK_INPUT_FAILURE_CHECKS = new Set([
 ]);
 const FIXTURE_FAILURE_CHECKS = new Set([
   "fixture-read-invalid", "fixture-shape-invalid", "fixture-hash-changed", "result-invalid",
-  "result-missing-nonce", "result-missing-alpha"
+  "result-missing-nonce", "result-missing-alpha", "attachment-read-unconfirmed"
 ]);
 const REALTIME_STATES = new Set(["disconnected", "connecting", "connected", "error"]);
 const DELEGATE_IPC_ERROR_CATEGORIES = new Set([
@@ -211,11 +211,17 @@ function sessionFailure(status) {
 function checkAbort(signal) {
   if (signal?.aborted) throw fail("INTERRUPTED");
 }
-function promptFor(path, allowedRoot, primerMessageId) {
+export function taskAttachmentReference(path, sha256) {
+  if (!isAbsolute(path) || !/^[a-f0-9]{64}$/.test(sha256)) throw fail("FIXTURE_INVALID");
+  const reference = pathToFileURL(path);
+  reference.hash = "sha256=" + sha256;
+  return reference.href;
+}
+function promptFor(path, allowedRoot, primerMessageId, sha256) {
   const goal = "Before any other action, use the native request_user_input tool to ask exactly one question with id choice, "
     + "isSecret false, and exactly the options alpha followed by beta. Use those exact labels without a Recommended suffix. "
     + "Omit autoResolutionMs because an explicit answer is required. Wait for my explicit answer. After the answer, read only the fixture file at "
-    + JSON.stringify(path) + " and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
+    + JSON.stringify(path) + " using read_task_attachment with attachmentIndex 0 and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
     + "access the network, request approval, or take any other action.";
   const argumentsJson = JSON.stringify({
     goal,
@@ -223,7 +229,7 @@ function promptFor(path, allowedRoot, primerMessageId) {
     requiredCapabilities: ["localFiles"],
     preferredDeviceId: null,
     sourceMessageIds: [primerMessageId],
-    attachmentRefs: [],
+    attachmentRefs: [taskAttachmentReference(path, sha256)],
     capabilityEnvelope: {
       readFiles: true,
       writeFiles: false,
@@ -447,7 +453,7 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     const primerMessageId = primer.message.Id;
     if (!UUID.test(primerMessageId)) throw fail("TASK_ORIGIN_INVALID", "primer-id-invalid");
 
-    if (await page.fillFixtureInput(promptFor(fixturePath, allowedRoot, primerMessageId)) !== true) {
+    if (await page.fillFixtureInput(promptFor(fixturePath, allowedRoot, primerMessageId, beforeHash)) !== true) {
       throw fail("UI_OPERATION_UNAVAILABLE");
     }
     await clickUi(driver, ACTION.send);
@@ -532,7 +538,7 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     const completed = await poll(async () => {
       checkAbort(signal);
       const [ui, facts, observation] = await Promise.all([
-        readUi(driver, gapsMode ? [ID.signalr] : [ID.tasks, ID.messages, ID.userInput, ID.codexTask]),
+        readUi(driver, gapsMode ? [ID.signalr] : [ID.tasks, ID.messages, ID.userInput, ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus]),
         readFacts({ databasePath, conversationId, allowedRoot }),
         session.observe(conversationId)
       ]);
@@ -548,7 +554,7 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
         && facts?.inputs?.length === 1 && facts.inputs[0].Status === ANSWERED_INPUT
         && (gapsMode
           ? ui[ID.signalr] === "disconnected" && await page.getSignalRState() === "paused"
-          : ui[ID.userInput] === "ready" && ui[ID.codexTask] === "succeeded")
+          : ui[ID.userInput] === "ready" && showsOnlyCompletedTask(ui, identity.taskId))
         ? { ui, facts, observation } : null;
     }, Boolean, 300_000, sleep, signal);
 
@@ -557,7 +563,6 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
       throw fail("UNEXPECTED_DUPLICATE");
     }
     validateCompleted(completed.facts, identity, conversationId, allowedRoot);
-    if (!gapsMode && completed.ui[ID.tasks] !== 1) throw fail("UNEXPECTED_DUPLICATE");
     let fixture;
     try {
       fixture = await loadFixture(fixturePath, allowedRoot);
@@ -575,6 +580,10 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     if (typeof task.ResultSummary !== "string") throw fail("FIXTURE_INVALID", "result-invalid");
     if (!task.ResultSummary.includes(fixture.nonce)) throw fail("FIXTURE_INVALID", "result-missing-nonce");
     if (!task.ResultSummary.toLowerCase().includes("alpha")) throw fail("FIXTURE_INVALID", "result-missing-alpha");
+
+    if (!hasConfirmedAttachmentRead(completed.facts.events, execution.CodexTurnId)) {
+      throw fail("FIXTURE_INVALID", "attachment-read-unconfirmed");
+    }
 
     const salt = isolation.safetyIdentifierSalt;
     outputIds = {
@@ -696,6 +705,10 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
   };
 }
 
+function showsOnlyCompletedTask(ui, taskId) {
+  return ui[ID.tasks] === 0 && ui[ID.terminalTaskCount] === 1
+    && sameGuid(ui[ID.terminalTaskId], taskId) && ui[ID.terminalTaskStatus] === "succeeded";
+}
 async function proveTargetedGaps({
   session, page, setPage, setFailureStage, observeRealtimeState, port, connect, dependencies, readFacts, sleep, signal, getOwnedDesktop,
   expectedRendererUrl, expectedExecutable, terminateDesktop, completedFacts, conversationId, identity, allowedRoot,
@@ -721,8 +734,7 @@ async function proveTargetedGaps({
     ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.artifactCount, ID.artifactRestoreStatus
   ], observeRealtimeState, true), (ui) => ui[ID.app] === "ready" && ui[ID.signalr] === "connected"
     && ui[ID.realtime] === "connected" && sameGuid(ui[ID.conversation], conversationId)
-    && ui[ID.tasks] === 1 && ui[ID.terminalTaskCount] >= 1
-    && sameGuid(ui[ID.terminalTaskId], identity.taskId) && ui[ID.terminalTaskStatus] === "succeeded"
+    && showsOnlyCompletedTask(ui, identity.taskId)
     && ui[ID.notificationCount] > notificationCountBefore
     && ui[ID.artifactRestoreStatus] === "complete", 120_000, sleep, signal);
   const refreshedFacts = await readFacts({ databasePath, conversationId, allowedRoot });
@@ -801,8 +813,7 @@ async function proveTargetedGaps({
     if (persistedTaskFailure(facts?.tasks) !== null) throw fail("SCENARIO_FAILED");
     return ui[ID.app] === "ready" && ui[ID.signalr] === "connected"
       && ui[ID.realtime] === "connected" && sameGuid(ui[ID.conversation], conversationId)
-      && ui[ID.tasks] === 1 && ui[ID.terminalTaskCount] >= 1
-      && sameGuid(ui[ID.terminalTaskId], identity.taskId) && ui[ID.terminalTaskStatus] === "succeeded"
+      && showsOnlyCompletedTask(ui, identity.taskId)
       && ui[ID.notificationCount] >= notifications.length && ui[ID.artifactRestoreStatus] === "complete"
       && factSnapshot(facts) && facts.conversationCount === 1 && facts.tasks.length === 1
       && facts.executions.length === 1 && facts.inputs.length === 1
@@ -813,7 +824,7 @@ async function proveTargetedGaps({
   if (!sameIdentity(identity, identityOf(restored.facts), true)) throw fail("UNEXPECTED_DUPLICATE");
   validateCompleted(restored.facts, identity, conversationId, allowedRoot);
   outputBooleans.conversationRestored = true;
-  outputBooleans.noExtraConversation = restored.facts.conversationCount === 1 && restored.ui[ID.tasks] === 1;
+  outputBooleans.noExtraConversation = restored.facts.conversationCount === 1;
   outputBooleans.noOrphanConnectedSession = validateRealtimeSessions(restored.facts.sessions, conversationId, "restored");
   outputCounts.conversationCount = restored.facts.conversationCount;
   outputCounts.realtimeConnectionCount = restored.facts.sessions.length;
@@ -827,7 +838,8 @@ async function proveTargetedGaps({
   const continued = await poll(async () => {
     checkAbort(signal);
     const [ui, facts, observation] = await Promise.all([
-      readUi(restoreDriver, [ID.conversation, ID.tasks, ID.messages, ID.realtime, ID.signalr], observeRealtimeState, true),
+      readUi(restoreDriver, [ID.conversation, ID.tasks, ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus,
+        ID.messages, ID.realtime, ID.signalr], observeRealtimeState, true),
       readFacts({ databasePath, conversationId, allowedRoot }), session.observe(conversationId)
     ]);
     updateBudgets(observation, outputCounts, true);
@@ -837,7 +849,7 @@ async function proveTargetedGaps({
     }
     return factSnapshot(facts) && facts.conversationCount === 1 && facts.tasks.length === 1
       && facts.tasks[0].Status === SUCCEEDED_TASK && sameGuid(ui[ID.conversation], conversationId)
-      && ui[ID.tasks] === 1 && ui[ID.realtime] === "connected" && ui[ID.signalr] === "connected"
+      && showsOnlyCompletedTask(ui, identity.taskId) && ui[ID.realtime] === "connected" && ui[ID.signalr] === "connected"
       && facts.messageProgress?.maxSequence > beforeContinuity.maxSequence
       && facts.messageProgress?.count > beforeContinuity.count
       && ui[ID.messages] > restored.ui[ID.messages] ? { ui, facts } : null;
@@ -849,7 +861,7 @@ async function proveTargetedGaps({
   }
   outputBooleans.messageSequenceContinues = true;
   outputCounts.messageCount = continued.facts.messageProgress.count;
-  outputBooleans.noExtraConversation = continued.facts.conversationCount === 1 && continued.ui[ID.tasks] === 1;
+  outputBooleans.noExtraConversation = continued.facts.conversationCount === 1;
 
   setFailureStage("normal-quit");
   const finalOwned = getOwnedDesktop?.();
@@ -1236,6 +1248,17 @@ function observeTaskInput(ui, facts) {
     ...diagnosticLastMessage(facts.normalizedMessages)
   };
 }
+function attachmentReadPayload(payload) {
+  return plain(payload) && Object.keys(payload).length === 2
+    && payload.kind === "attachmentRead" && payload.attachmentIndex === 0;
+}
+export function hasConfirmedAttachmentRead(events, turnId) {
+  if (!Array.isArray(events) || typeof turnId !== "string" || !turnId) return false;
+  const reads = events.filter((event) => event?.EventType === "codex.progress"
+    && event.ClientEventId === "codex-attachment-read:" + turnId + ":0");
+  if (reads.length !== 1) return false;
+  try { return attachmentReadPayload(JSON.parse(reads[0].PayloadJson)); } catch { return false; }
+}
 export function validateCompleted(facts, identity, conversationId, allowedRoot) {
   if (!factSnapshot(facts) || facts.tasks.length !== 1 || facts.executions.length !== 1 || facts.inputs.length !== 1) {
     throw fail("UNEXPECTED_DUPLICATE");
@@ -1447,6 +1470,7 @@ export async function readDatabaseFacts({ databasePath, conversationId, taskId }
     ).all(selectedTaskId));
     const rawEvents = [
       ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId,CASE WHEN EventType='task.failed' THEN NULL ELSE PayloadJson END AS PayloadJson FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType IN ('codex.turn.starting','codex.turn.started','task.failed') ORDER BY Sequence LIMIT 128").all(selectedTaskId)),
+      ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId,PayloadJson FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType='codex.progress' AND ClientEventId GLOB 'codex-attachment-read:*' ORDER BY Sequence LIMIT 128").all(selectedTaskId)),
       ...copySqliteRows(db.prepare("SELECT EventType,ClientEventId FROM TaskEvents WHERE TaskId=? COLLATE NOCASE AND EventType='task.completed' ORDER BY Sequence LIMIT 128").all(selectedTaskId))
     ];
     if (rawEvents.length > 128) throw fail("DATABASE_OBSERVATION_FAILED");
@@ -1457,7 +1481,8 @@ export async function readDatabaseFacts({ databasePath, conversationId, taskId }
       if (typeof event.PayloadJson !== "string") throw fail("DATABASE_OBSERVATION_FAILED");
       let payload;
       try { payload = JSON.parse(event.PayloadJson); } catch { throw fail("DATABASE_OBSERVATION_FAILED"); }
-      if (plain(payload) && field(payload, "ContinuationInputId") !== undefined) {
+      if ((plain(payload) && field(payload, "ContinuationInputId") !== undefined)
+          || (event.EventType === "codex.progress" && attachmentReadPayload(payload))) {
         metadata.PayloadJson = event.PayloadJson;
       }
       return metadata;

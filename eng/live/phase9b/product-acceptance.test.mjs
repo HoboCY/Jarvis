@@ -138,6 +138,10 @@ function makeFacts({ complete = false, duplicate = false } = {}) {
       ClientEventId: "continuation-started",
       PayloadJson: JSON.stringify({ ...audit, newTurnId })
     });
+    events.push({
+      EventType: "codex.progress", ClientEventId: "codex-attachment-read:" + newTurnId + ":0",
+      PayloadJson: JSON.stringify({ kind: "attachmentRead", attachmentIndex: 0 })
+    });
     events.push({ EventType: "task.completed" });
     if (duplicate) events.push({ EventType: "task.completed" });
   }
@@ -236,9 +240,9 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
         "phase9b-app-status": "ready",
         "phase9b-conversation-id": conversationId,
         "phase9b-message-count": String(current.messageCount || (current.sent ? 1 : 0)),
-        "phase9b-task-count": current.sent || current.prematureTask || preexistingUiTask ? "1" : "0",
+        "phase9b-task-count": (current.sent && !current.answered) || current.prematureTask || preexistingUiTask ? "1" : "0",
         "phase9b-device-status": "ready",
-        "phase9b-codex-task-status": current.answered ? "succeeded" : "running",
+        "phase9b-codex-task-status": current.answered ? "ready" : "running",
         "phase9b-user-input-status": current.answered ? "ready" : current.sent
           ? ["ui-ready", "malformed", "message-enums", "message-empty", "message-malicious", "ipc-values", "ipc-malicious", "event-overflow"].includes(taskInputCase)
             ? "ready" : "pending"
@@ -323,13 +327,13 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
         goal: "Before any other action, use the native request_user_input tool to ask exactly one question with id choice, "
           + "isSecret false, and exactly the options alpha followed by beta. Use those exact labels without a Recommended suffix. "
           + "Omit autoResolutionMs because an explicit answer is required. Wait for my explicit answer. After the answer, read only the fixture file at "
-          + JSON.stringify(fixturePath) + " and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
+          + JSON.stringify(fixturePath) + " using read_task_attachment with attachmentIndex 0 and return the fixture nonce and selected answer only. Do not read any other file, write files, run commands, "
           + "access the network, request approval, or take any other action.",
         expectedOutput: null,
         requiredCapabilities: ["localFiles"],
         preferredDeviceId: null,
         sourceMessageIds: [primerMessageId],
-        attachmentRefs: [],
+        attachmentRefs: ["file://" + fixturePath + "#sha256=" + fixtureSha],
         capabilityEnvelope: {
           readFiles: true,
           writeFiles: false,
@@ -403,6 +407,9 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
       assert.equal(root, allowedRoot);
       assert.ok(observedConversation === null || observedConversation === conversationId);
       const facts = makeFacts({ complete: current.answered, duplicate });
+      if (current.answered && fixtureCase === "attachment-read-unconfirmed") {
+        facts.events = facts.events.filter((event) => event.EventType !== "codex.progress");
+      }
       if (current.answered && fixtureCase === "result-invalid") facts.tasks[0].ResultSummary = null;
       if (current.answered && fixtureCase === "result-missing-nonce") facts.tasks[0].ResultSummary = "selected alpha";
       if (current.answered && fixtureCase === "result-missing-alpha") {
@@ -657,7 +664,8 @@ test("task-completion fixture failures expose only fixed checks and preserve oth
     ["read-invalid", "fixture-read-invalid"],
     ["result-invalid", "result-invalid"],
     ["result-missing-nonce", "result-missing-nonce"],
-    ["result-missing-alpha", "result-missing-alpha"]
+    ["result-missing-alpha", "result-missing-alpha"],
+    ["attachment-read-unconfirmed", "attachment-read-unconfirmed"]
   ]) {
     const dependencies = fakeDependencies(env, { fixtureCase });
     const result = await runTargetedI({ argv: ["--run-targeted-i"], env, dependencies });

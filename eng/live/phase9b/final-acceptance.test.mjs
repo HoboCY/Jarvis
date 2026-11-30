@@ -203,7 +203,8 @@ test("the prompt modes never disclose the fixture nonce", () => {
   const nonce = "123e4567-e89b-42d3-a456-426614174099";
   const fixturePath = "/private/tmp/phase9b-nonce-fixture.json";
   for (const mode of ["cancel", "resume"]) {
-    const prompt = codexInputPrompt(fixturePath, mode);
+    const prompt = codexInputPrompt(fixturePath, mode, "a".repeat(64));
+    assert.equal(prompt.includes("#sha256=" + "a".repeat(64)), mode === "resume");
     assert.equal(prompt.includes(nonce), false);
     assert.equal(prompt.includes(fixturePath), true);
   }

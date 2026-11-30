@@ -435,8 +435,10 @@ public sealed class DeviceNodeTests
         }
     }
 
-    [Fact]
-    public async System.Threading.Tasks.Task AppServerUsesTaskProfileAndMinimalEnvironmentWithoutLegacySandboxFields()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task AppServerUsesTaskProfileAndMinimalEnvironmentWithoutLegacySandboxFields(bool offerAttachment)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -453,7 +455,7 @@ public sealed class DeviceNodeTests
         var policy = Jarvis.Application.Devices.CapabilityPolicy.Create(
             new Jarvis.Application.Devices.CapabilityEnvelope(
                 ReadFiles: true,
-                WriteFiles: true,
+                WriteFiles: !offerAttachment,
                 AllowedRoots: [root.FullName]));
         var profile = CodexTaskPermissionProfile.Create(Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), policy);
         var shellArgsLog = argsLog.Replace("'", "'\\''", StringComparison.Ordinal);
@@ -488,6 +490,7 @@ while IFS= read -r line; do
                 Policy = policy,
                 CodexHome = home,
                 PermissionProfile = profile,
+                OfferTaskAttachmentRead = offerAttachment,
                 Environment = new Dictionary<string, string> { ["JARVIS_UNSAFE"] = "must-not-pass" }
             }))
             {
@@ -518,6 +521,8 @@ while IFS= read -r line; do
             var requests = await File.ReadAllLinesAsync(requestLog);
             var initializeRequest = Assert.Single(requests, line => line.Contains("\"method\":\"initialize\"", StringComparison.Ordinal));
             using var initializeDocument = JsonDocument.Parse(initializeRequest);
+            Assert.Equal(offerAttachment, initializeDocument.RootElement.GetProperty("params")
+                .GetProperty("capabilities").GetProperty("experimentalApi").GetBoolean());
             var optOutNotificationMethods = initializeDocument.RootElement
                 .GetProperty("params")
                 .GetProperty("capabilities")
@@ -528,6 +533,18 @@ while IFS= read -r line; do
             var threadRequest = Assert.Single(requests, line => line.Contains("\"method\":\"thread/start\"", StringComparison.Ordinal));
             var resumeRequest = Assert.Single(requests, line => line.Contains("\"method\":\"thread/resume\"", StringComparison.Ordinal));
             var turnRequest = Assert.Single(requests, line => line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal));
+            using var threadDocument = JsonDocument.Parse(threadRequest);
+            Assert.Equal(offerAttachment, threadDocument.RootElement.GetProperty("params").TryGetProperty("dynamicTools", out var tools));
+            if (offerAttachment)
+            {
+                var tool = Assert.Single(tools.EnumerateArray());
+                Assert.Equal("function", tool.GetProperty("type").GetString());
+                Assert.Equal("read_task_attachment", tool.GetProperty("name").GetString());
+                var schema = tool.GetProperty("inputSchema");
+                Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+                Assert.Equal("attachmentIndex", Assert.Single(schema.GetProperty("required").EnumerateArray()).GetString());
+            }
+            Assert.DoesNotContain("dynamicTools", resumeRequest);
             Assert.DoesNotContain("\"permissions\"", threadRequest);
             Assert.DoesNotContain("\"sandbox\"", threadRequest);
             Assert.DoesNotContain("sandboxPolicy", threadRequest);

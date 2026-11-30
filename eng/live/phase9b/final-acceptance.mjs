@@ -4,6 +4,7 @@ import { lstat, readFile, readlink, readdir, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hasConfirmedAttachmentRead, taskAttachmentReference } from "./product-acceptance.mjs";
 import { createInteractiveSession } from "./interactive.mjs";
 import { ProcessSupervisor } from "./process-supervisor.mjs";
 import { allocateLoopbackPort } from "./isolation.mjs";
@@ -808,7 +809,7 @@ export async function runFinalScenarioFlow({
 
   const fixtureHashBefore = nonceFixture.sha256;
   const eKnown = await beforeTaskIds();
-  await send(codexInputPrompt(fixturePath, "resume"));
+  await send(codexInputPrompt(fixturePath, "resume", nonceFixture.sha256));
   const ePending = await newTask(eKnown, 2, (task, facts) => task.Status === 4
     && facts.executions.length === 1 && facts.executions[0].Status === 7
     && facts.inputs.length === 1 && facts.inputs[0].Status === 0, 180_000);
@@ -875,7 +876,8 @@ export async function runFinalScenarioFlow({
       const after = await readNonceFixture(fixturePath, allowedRoot);
       const result = eCompleted?.tasks?.[0]?.ResultSummary;
       if (after.sha256 !== fixtureHashBefore || typeof result !== "string"
-          || !result.includes(nonceFixture.nonce) || !result.toLowerCase().includes("alpha")) {
+          || !result.includes(nonceFixture.nonce) || !result.toLowerCase().includes("alpha")
+          || !hasConfirmedAttachmentRead(eCompleted.events, eCompleted.executions[0]?.CodexTurnId)) {
         throw safeError("FIXTURE_INVALID");
       }
       return { counts: { taskCount: 1, executionCount: 1, eventCount: eCompleted.events.length } };
@@ -958,14 +960,16 @@ export async function runFinalScenarioFlow({
     await pageReady();
     let restored = await poll(async () => {
       const [ui, facts] = await Promise.all([
-        readUi([id.appStatus, id.conversationId, id.taskCount, id.notificationCount, id.artifactCount,
+        readUi([id.appStatus, id.conversationId, id.taskCount, id.terminalTaskCount, id.notificationCount, id.artifactCount,
           id.artifactRestoreStatus, id.realtimeStatus, id.signalrStatus]), getFacts()
       ]);
+      const terminalCount = facts.tasks.filter((task) => [7, 8, 9].includes(task.Status)).length;
       return ui[id.appStatus] === "ready" && sameGuid(ui[id.conversationId], conversationId)
         && ui[id.realtimeStatus] === "connected" && ui[id.signalrStatus] === "connected"
         && facts.conversationCount === 1 && sameSet(expectedTaskIds, facts.tasks.map((task) => task.Id))
         && sameSet(expectedNotificationIds, facts.notifications.map((item) => item.Id))
-        && ui[id.taskCount] === facts.tasks.length && ui[id.notificationCount] === facts.notifications.length
+        && ui[id.taskCount] === facts.tasks.length - terminalCount && ui[id.terminalTaskCount] === terminalCount
+        && ui[id.notificationCount] === facts.notifications.length
         && ui[id.artifactRestoreStatus] === "complete"
         && ui[id.artifactCount] === expectedArtifactCount ? { ui, facts } : null;
     }, Boolean, 120_000);
@@ -1237,15 +1241,16 @@ function sameIdentity(left, right) {
     .every((key) => left?.[key] === right?.[key]);
 }
 
-export function codexInputPrompt(fixturePath, mode) {
+export function codexInputPrompt(fixturePath, mode, sha256) {
   const instruction = mode === "cancel"
     ? "Ask exactly one alpha/beta question, then wait; the Desktop will cancel this task before the fixture is read."
     : mode === "resume"
-      ? "Ask exactly one alpha/beta question and wait. After my answer, read only the fixture and return its nonce and my answer."
+      ? "The device worker must ask exactly one alpha/beta question and wait. After the answer it must use read_task_attachment with attachmentIndex 0 and return the nonce and answer."
       : null;
   if (instruction === null) throw safeError("INVALID_LIVE_CONFIGURATION");
   return [
-    "Delegate exactly one local Codex task from this Realtime conversation.",
+    "Queue exactly one local Codex task now from this Realtime conversation.",
+    ...(mode === "resume" ? ["Set delegate_task attachmentRefs to " + JSON.stringify([taskAttachmentReference(fixturePath, sha256)]) + "."] : []),
     instruction ?? "",
     `The task may read only the fixed fixture at ${JSON.stringify(fixturePath)} after my answer; it must not write files, run commands, or access the network.`,
     "Read the fixture only after I answer. Return its nonce and selected answer, without other actions."
