@@ -4,7 +4,7 @@
 
 PR #8 merged into `main` at `61ec3ef` on September 28. The Codex 0.154.0 follow-up uses the same source branch and a new draft PR. [PR #8](https://github.com/HoboCY/Jarvis/pull/8)
 
-The latest desktop run timed out waiting for task input. Single-use write approval (H), cold-start recovery (J), and the full A–J run still need verification on the follow-up candidate. [Acceptance report](./phase-9b-live-acceptance-report.md)
+The packaged macOS desktop passed the targeted gap run on November 30. It delegated one task, resumed it after a Device Node restart, read the revision-pinned attachment after the user's answer, caught up over SignalR, rotated Realtime, quit normally, and continued in the original conversation after a cold start. The full A–J run uses a separately authenticated frozen build. H still requires verification of native write isolation. [Acceptance report](./phase-9b-live-acceptance-report.md)
 
 ## 2026-09-27 checkpoint (Codex 0.154.0)
 
