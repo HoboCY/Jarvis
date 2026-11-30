@@ -9,6 +9,14 @@ namespace Jarvis.DeviceNode.Codex;
 /// </summary>
 public sealed class CodexTaskPermissionProfile
 {
+    private static readonly string[] MacOsTemporaryRoots =
+    [
+        "/tmp",
+        "/private/tmp",
+        "/var/tmp",
+        "/private/var/tmp"
+    ];
+
     private static readonly string[] SensitiveGlobs =
     [
         ".env",
@@ -88,6 +96,15 @@ public sealed class CodexTaskPermissionProfile
             }
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            EnsureMacOsAllowedRootsAreOutsideTemporaryPaths(policy.AllowedRoots);
+            foreach (var root in MacOsTemporaryRoots)
+            {
+                filesystemEntries.Add($"{TomlKey(root + "/**")}={TomlString("deny")}");
+            }
+        }
+
         var overrides = new List<string>
         {
             $"default_permissions={TomlString(id)}",
@@ -95,6 +112,35 @@ public sealed class CodexTaskPermissionProfile
         };
         overrides.Add($"permissions.{id}.network.enabled={(policy.Network ? "true" : "false")}");
         return new CodexTaskPermissionProfile(id, overrides);
+    }
+
+    private static void EnsureMacOsAllowedRootsAreOutsideTemporaryPaths(IReadOnlyList<string> allowedRoots)
+    {
+        if (MacOsTemporaryRoots.Any(root => !Directory.Exists(root)))
+        {
+            throw new InvalidOperationException("macOS temporary directories must exist before creating a Codex permission profile.");
+        }
+
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var physicalTemporaryRoots = MacOsTemporaryRoots
+            .Select(CodexHomeValidator.ResolveExistingPath)
+            .ToArray();
+        foreach (var root in allowedRoots)
+        {
+            if (!Directory.Exists(root))
+            {
+                throw new ArgumentException("macOS allowed roots must be existing directories outside global temporary paths.", nameof(allowedRoots));
+            }
+
+            var physicalRoot = CodexHomeValidator.ResolveExistingPath(root);
+            var isFilesystemRoot = string.Equals(physicalRoot, Path.GetPathRoot(physicalRoot), comparison);
+            if (isFilesystemRoot || physicalTemporaryRoots.Any(temporaryRoot =>
+                    CodexHomeValidator.IsSameOrDescendant(physicalRoot, temporaryRoot, comparison)
+                    || CodexHomeValidator.IsSameOrDescendant(temporaryRoot, physicalRoot, comparison)))
+            {
+                throw new ArgumentException("macOS allowed roots must not overlap global temporary paths.", nameof(allowedRoots));
+            }
+        }
     }
 
     private static IEnumerable<string> SensitivePaths(string root)

@@ -249,6 +249,19 @@ public sealed class EfTaskUserInputStore(
             }
         }
 
+        var continuationStartClientEventId = $"codex-continuation-starting:{request.Id:N}";
+        if (request.Status == TaskUserInputRequestStatus.Answered
+            && await db.TaskEvents.AsNoTracking().AnyAsync(item =>
+                item.TaskId == taskId
+                && item.ExecutionId == executionId
+                && item.DeviceId == deviceId
+                && item.EventType == "codex.turn.starting"
+                && item.ClientEventId == continuationStartClientEventId,
+                cancellationToken))
+        {
+            return new(TaskUserInputOperationStatus.StateConflict, Detail: "The answered input was already consumed by a Codex continuation.");
+        }
+
         if (request.Status != TaskUserInputRequestStatus.Pending
             || request.ExpiresAtMs is not long expiresAtMs
             || expiresAtMs > Now())
@@ -836,7 +849,8 @@ public sealed class EfTaskUserInputStore(
         (TaskUserInputStatusValue)request.Status,
         includeAnswers && request.AnswersJson is not null ? DeserializeAnswers(request.AnswersJson) : null,
         request.ExpiresAtMs,
-        request.RequestIdIsString);
+        request.RequestIdIsString,
+        request.Id);
 
     private static TaskUserInputResponse ToTaskResponse(TaskUserInputRequest request) => new(
         request.RequestId,

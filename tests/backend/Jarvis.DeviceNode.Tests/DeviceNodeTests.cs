@@ -89,7 +89,7 @@ public sealed class DeviceNodeTests
     }
 
     [Fact]
-    public void CodexProtocolMethodsArePinnedToThe146Contract()
+    public void CodexProtocolMethodsArePinnedToThe154Contract()
     {
         Assert.Equal("initialize", CodexProtocolMethods.Initialize);
         Assert.Equal("initialized", CodexProtocolMethods.Initialized);
@@ -111,6 +111,7 @@ public sealed class DeviceNodeTests
         var executionId = Guid.NewGuid();
         using var parameters = JsonDocument.Parse("""
             {
+              "isBlocking": false,
               "itemId": "item-user-input",
               "questions": [
                 {
@@ -156,6 +157,7 @@ public sealed class DeviceNodeTests
 
         using var secretParameters = JsonDocument.Parse("""
             {
+              "isBlocking": false,
               "itemId": "item-user-input",
               "questions": [{ "header": "Secret", "id": "q1", "question": "Password?", "isSecret": true }],
               "threadId": "thread-user-input",
@@ -170,6 +172,53 @@ public sealed class DeviceNodeTests
             out _,
             out var secretError));
         Assert.Contains("secret", secretError, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void UserInputProtocolRequiresBooleanIsBlockingAndAcceptsEitherMode()
+    {
+        const string falseJson = """
+            {
+              "isBlocking": false,
+              "itemId": "item-user-input",
+              "questions": [{ "header": "Choice", "id": "q1", "question": "Which option?" }],
+              "threadId": "thread-user-input",
+              "turnId": "turn-user-input"
+            }
+            """;
+        var executionId = Guid.NewGuid();
+        foreach (var json in new[]
+                 {
+                     falseJson,
+                     falseJson.Replace("\"isBlocking\": false", "\"isBlocking\": true", StringComparison.Ordinal)
+                 })
+        {
+            using var parameters = JsonDocument.Parse(json);
+            Assert.True(CodexUserInputProtocol.TryParse(
+                "99",
+                executionId,
+                parameters.RootElement,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                out _,
+                out var error), error);
+        }
+
+        foreach (var json in new[]
+                 {
+                     falseJson.Replace("\"isBlocking\": false,", string.Empty, StringComparison.Ordinal),
+                     falseJson.Replace("\"isBlocking\": false", "\"isBlocking\": \"false\"", StringComparison.Ordinal)
+                 })
+        {
+            using var parameters = JsonDocument.Parse(json);
+            Assert.False(CodexUserInputProtocol.TryParse(
+                "99",
+                executionId,
+                parameters.RootElement,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                out _,
+                out var error));
+            Assert.Contains("required field", error, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]
@@ -218,22 +267,80 @@ public sealed class DeviceNodeTests
     }
 
     [Fact]
+    public void TaskPermissionProfileDeniesMacOsTemporaryTreesAndRejectsOverlappingRoots()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        var safeRoot = Directory.CreateTempSubdirectory("jarvis-profile-safe-root-");
+        try
+        {
+            var policy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [safeRoot.FullName]));
+            var profile = CodexTaskPermissionProfile.Create(Guid.Parse("22222222-3333-4444-5555-666666666667"), policy);
+            var filesystem = Assert.Single(profile.CliConfigOverrides, value => value.StartsWith($"permissions.{profile.Id}.filesystem=", StringComparison.Ordinal));
+
+            foreach (var root in new[] { "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp" })
+            {
+                Assert.Contains($"\"{root}/**\"=\"deny\"", filesystem, StringComparison.Ordinal);
+                var unsafePolicy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                    new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [root]));
+                Assert.Throws<ArgumentException>(() => CodexTaskPermissionProfile.Create(Guid.NewGuid(), unsafePolicy));
+            }
+
+            foreach (var ancestor in new[] { "/private", "/" })
+            {
+                var unsafePolicy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                    new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [ancestor]));
+                Assert.Throws<ArgumentException>(() => CodexTaskPermissionProfile.Create(Guid.NewGuid(), unsafePolicy));
+            }
+
+            var alias = Path.Combine(safeRoot.FullName, "temporary-alias");
+            Directory.CreateSymbolicLink(alias, "/tmp");
+            var aliasPolicy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [alias]));
+            Assert.Throws<ArgumentException>(() => CodexTaskPermissionProfile.Create(Guid.NewGuid(), aliasPolicy));
+
+            var missingPolicy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                new Jarvis.Application.Devices.CapabilityEnvelope(
+                    ReadFiles: true,
+                    AllowedRoots: [Path.Combine(safeRoot.FullName, "missing")]));
+            Assert.Throws<ArgumentException>(() => CodexTaskPermissionProfile.Create(Guid.NewGuid(), missingPolicy));
+        }
+        finally
+        {
+            safeRoot.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void TaskPermissionProfileEscapesQuotesAndBackslashesInFilesystemKeys()
     {
+        var parent = Directory.CreateTempSubdirectory("jarvis-profile-escaped-root-");
         var root = OperatingSystem.IsWindows()
-            ? Path.Combine(Path.GetTempPath(), "jarvis-profile-backslash-root")
-            : Path.Combine(Path.GetTempPath(), "jarvis-profile-quote\"backslash\\root");
-        var policy = Jarvis.Application.Devices.CapabilityPolicy.Create(
-            new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [root]));
+            ? Path.Combine(parent.FullName, "jarvis-profile-backslash-root")
+            : Path.Combine(parent.FullName, "quote\"backslash\\root");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var policy = Jarvis.Application.Devices.CapabilityPolicy.Create(
+                new Jarvis.Application.Devices.CapabilityEnvelope(ReadFiles: true, AllowedRoots: [root]));
 
-        var profile = CodexTaskPermissionProfile.Create(Guid.Parse("22222222-3333-4444-5555-666666666666"), policy);
-        var filesystem = Assert.Single(profile.CliConfigOverrides, value => value.StartsWith($"permissions.{profile.Id}.filesystem=", StringComparison.Ordinal));
-        var escapedRoot = root.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+            var profile = CodexTaskPermissionProfile.Create(Guid.Parse("22222222-3333-4444-5555-666666666666"), policy);
+            var filesystem = Assert.Single(profile.CliConfigOverrides, value => value.StartsWith($"permissions.{profile.Id}.filesystem=", StringComparison.Ordinal));
+            var escapedRoot = root.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
-        Assert.Contains($"\"{escapedRoot}\"=\"read\"", filesystem);
-        Assert.Contains($"\"{escapedRoot}{Path.DirectorySeparatorChar}.env\"=\"deny\"", filesystem);
-        Assert.DoesNotContain($"\"{root}\"=\"read\"", filesystem, StringComparison.Ordinal);
-        Assert.Contains($"permissions.{profile.Id}.network.enabled=false", profile.CliConfigOverrides);
+            Assert.Contains($"\"{escapedRoot}\"=\"read\"", filesystem);
+            Assert.Contains($"\"{escapedRoot}{Path.DirectorySeparatorChar}.env\"=\"deny\"", filesystem);
+            Assert.DoesNotContain($"\"{root}\"=\"read\"", filesystem, StringComparison.Ordinal);
+            Assert.Contains($"permissions.{profile.Id}.network.enabled=false", profile.CliConfigOverrides);
+        }
+        finally
+        {
+            parent.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -409,6 +516,15 @@ while IFS= read -r line; do
             Assert.DoesNotContain("JARVIS_UNSAFE", environmentNames);
 
             var requests = await File.ReadAllLinesAsync(requestLog);
+            var initializeRequest = Assert.Single(requests, line => line.Contains("\"method\":\"initialize\"", StringComparison.Ordinal));
+            using var initializeDocument = JsonDocument.Parse(initializeRequest);
+            var optOutNotificationMethods = initializeDocument.RootElement
+                .GetProperty("params")
+                .GetProperty("capabilities")
+                .GetProperty("optOutNotificationMethods");
+            Assert.Equal(
+                "[\"remoteControl/status/changed\",\"mcpServer/startupStatus/updated\",\"thread/goal/cleared\"]",
+                optOutNotificationMethods.GetRawText());
             var threadRequest = Assert.Single(requests, line => line.Contains("\"method\":\"thread/start\"", StringComparison.Ordinal));
             var resumeRequest = Assert.Single(requests, line => line.Contains("\"method\":\"thread/resume\"", StringComparison.Ordinal));
             var turnRequest = Assert.Single(requests, line => line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal));
@@ -1006,8 +1122,8 @@ done
               echo "$line" >> '__REQUESTS_PATH__'
               if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
               if echo "$line" | grep -q '"method":"thread/start"'; then printf '{"id":2,"result":{"thread":{"id":"thread-input"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; fi
-              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-input"}}}'; echo '{"id":"001","method":"item/tool/requestUserInput","params":{"itemId":"item-input","questions":[{"header":"Choice","id":"q1","question":"Choose one","options":[{"description":"The first option","label":"A"},{"description":"The second option","label":"B"}]}],"threadId":"thread-input","turnId":"turn-input","autoResolutionMs":60000}}'; fi
-              if echo "$line" | grep -q '"id":"001","result":{"answers":{"q1":{"answers":'; then echo '{"id":99,"method":"item/tool/requestUserInput","params":{"itemId":"item-input-number","questions":[{"header":"Choice","id":"q1","question":"Choose one","options":[{"description":"The first option","label":"A"},{"description":"The second option","label":"B"}]}],"threadId":"thread-input","turnId":"turn-input","autoResolutionMs":60000}}'; fi
+              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-input"}}}'; echo '{"id":"001","method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-input","questions":[{"header":"Choice","id":"q1","question":"Choose one","options":[{"description":"The first option","label":"A"},{"description":"The second option","label":"B"}]}],"threadId":"thread-input","turnId":"turn-input","autoResolutionMs":60000}}'; fi
+              if echo "$line" | grep -q '"id":"001","result":{"answers":{"q1":{"answers":'; then echo '{"id":99,"method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-input-number","questions":[{"header":"Choice","id":"q1","question":"Choose one","options":[{"description":"The first option","label":"A"},{"description":"The second option","label":"B"}]}],"threadId":"thread-input","turnId":"turn-input","autoResolutionMs":60000}}'; fi
               if echo "$line" | grep -q '"id":99,"result":{"answers":{"q1":{"answers":'; then echo '{"method":"turn/completed","params":{"threadId":"thread-input","turn":{"id":"turn-input","status":"completed","itemsView":"full","items":[{"id":"message-input","type":"agentMessage","phase":"final_answer","text":"input completion"}]}}}'; fi
             done
             """;
@@ -1150,7 +1266,7 @@ done
             while IFS= read -r line; do
               if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
               if echo "$line" | grep -q '"method":"thread/start"'; then printf '{"id":2,"result":{"thread":{"id":"thread-input"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; fi
-              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-input"}}}'; echo '{"id":"001","method":"item/tool/requestUserInput","params":{"itemId":"item-input","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-input","turnId":"turn-input"}}'; echo '{"method":"turn/completed","params":{"threadId":"wrong-thread","turn":{"id":"wrong-turn","status":"completed","itemsView":"full","items":[]}}}'; fi
+              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-input"}}}'; echo '{"id":"001","method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-input","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-input","turnId":"turn-input"}}'; echo '{"method":"turn/completed","params":{"threadId":"wrong-thread","turn":{"id":"wrong-turn","status":"completed","itemsView":"full","items":[]}}}'; fi
             done
             """;
         await File.WriteAllTextAsync(script, scriptContents);
@@ -1267,7 +1383,7 @@ done
               echo "$line" >> '__REQUESTS_PATH__'
               if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
               if echo "$line" | grep -q '"method":"thread/start"'; then printf '{"id":2,"result":{"thread":{"id":"thread-resolved"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; fi
-              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-resolved"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"itemId":"item-resolved","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-resolved","turnId":"turn-resolved"}}'; echo '{"method":"serverRequest/resolved","params":{"threadId":"thread-resolved","requestId":99}}'; fi
+              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-resolved"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-resolved","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-resolved","turnId":"turn-resolved"}}'; echo '{"method":"serverRequest/resolved","params":{"threadId":"thread-resolved","requestId":99}}'; fi
             done
             """.Replace("__REQUESTS_PATH__", requestsPath, StringComparison.Ordinal);
         await File.WriteAllTextAsync(script, scriptContents);
@@ -1404,7 +1520,7 @@ done
               echo "$line" >> '__REQUESTS_PATH__'
               if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
               if echo "$line" | grep -q '"method":"thread/start"'; then printf '{"id":2,"result":{"thread":{"id":"thread-cancel"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; fi
-              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-cancel"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"itemId":"item-cancel","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-cancel","turnId":"turn-cancel"}}'; fi
+              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-cancel"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-cancel","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-cancel","turnId":"turn-cancel"}}'; fi
               if echo "$line" | grep -q '"method":"turn/interrupt"'; then echo '{"id":4,"result":{}}'; fi
             done
             """.Replace("__REQUESTS_PATH__", requestsPath, StringComparison.Ordinal);
@@ -1716,7 +1832,7 @@ done
               echo "$line" >> '__REQUESTS_PATH__'
               if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
               if echo "$line" | grep -q '"method":"thread/start"'; then printf '{"id":2,"result":{"thread":{"id":"thread-lease-loss"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; fi
-              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-lease-loss"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"itemId":"item-lease-loss","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-lease-loss","turnId":"turn-lease-loss"}}'; fi
+              if echo "$line" | grep -q '"method":"turn/start"'; then echo '{"id":3,"result":{"turn":{"id":"turn-lease-loss"}}}'; echo '{"id":99,"method":"item/tool/requestUserInput","params":{"isBlocking":false,"itemId":"item-lease-loss","questions":[{"header":"Choice","id":"q1","question":"Choose one"}],"threadId":"thread-lease-loss","turnId":"turn-lease-loss"}}'; fi
             done
             """.Replace("__REQUESTS_PATH__", requestsPath, StringComparison.Ordinal);
         await File.WriteAllTextAsync(script, scriptContents);
@@ -2163,74 +2279,484 @@ done
         }
     }
 
-    [Theory]
-    [InlineData(TaskUserInputStatusValue.Pending, false)]
-    [InlineData(TaskUserInputStatusValue.Answered, false)]
-    [InlineData(TaskUserInputStatusValue.Pending, true)]
-    public async System.Threading.Tasks.Task ReclaimedNativeInteractionFailsClosedBeforeLaunchingOrAnsweringAnUnseenRequest(
-        TaskUserInputStatusValue inputStatus,
-        bool cancelBeforeRecovery)
+    [Fact]
+    public async System.Threading.Tasks.Task ReclaimedPendingInputHonorsCancellationBeforeCreatingARuntime()
     {
-        var root = Directory.CreateTempSubdirectory("jarvis-unresumable-input-");
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(
+            inputStatus: TaskUserInputStatusValue.Pending,
+            cancelBeforeRuntime: true);
         try
         {
-            var taskId = Guid.NewGuid();
-            var executionId = Guid.NewGuid();
-            var deviceId = Guid.NewGuid();
-            var controlPlane = new RecordingControlPlane
-            {
-                CancelWhenTaskRead = cancelBeforeRecovery,
-                UserInputAnswerAfterPolls = 1,
-                UserInputAnswers = new Dictionary<string, TaskUserInputAnswer>
-                {
-                    ["choice"] = new(["alpha"])
-                },
-                UserInputResponse = new DeviceTaskUserInputResponse(
-                    taskId, executionId, "99", "old-item", "old-thread", "old-turn",
-                    [new TaskUserInputQuestion("Choice", "choice", "Choose")], inputStatus)
-            };
-            var task = await controlPlane.GetTaskAsync(taskId, CancellationToken.None);
-            // The claim can predate an input request or its answer. Recovery
-            // must use the durable device projection before creating a runtime.
-            task = task with { PendingUserInput = null, Status = TaskStatusValue.Recovering };
-            var execution = new TaskExecutionResponse(
-                executionId, taskId, deviceId, WorkerKindValue.Codex, null,
-                "old-thread", "old-turn", TaskExecutionStatusValue.Recovering,
-                "{}", null, [], 1, null, 1, CodexTurnStartRequestedAtMs: 1);
-            var options = Options.Create(new DeviceNodeOptions
-            {
-                CodexBinaryPath = Path.Combine(root.FullName, "must-not-launch"),
-                CodexArguments = [],
-                CodexHome = CreateSecureDirectory(Path.Combine(root.FullName, "codex-home")),
-                MaxRestartAttempts = 3,
-                RestartDelayMs = 1,
-                Capabilities = new CapabilityEnvelopeOptions
-                {
-                    ReadFiles = true,
-                    AllowedRoots = [root.FullName]
-                }
-            });
-            var worker = new DeviceNodeWorker(options, controlPlane, NullLogger<DeviceNodeWorker>.Instance);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
             await worker.ExecuteClaimAsync(
-                new DeviceTaskClaimResponse(true, task, execution, "recovery-owner", 30_000,
-                    new CapabilityEnvelopeContract(ReadFiles: true, AllowedRoots: [root.FullName])),
-                Jarvis.Application.Devices.CapabilityPolicy.Create(options.Value.Capabilities.ToEnvelope()),
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
                 deadline.Token);
 
-            Assert.Equal(0, controlPlane.UserInputPollCount);
-            Assert.Equal(0, controlPlane.ResolveUserInputCalls);
-            Assert.DoesNotContain(controlPlane.Events, item =>
-                item.EventType is "codex.turn.starting" or "codex.turn.started" or "task.recovering" or "task.completed");
-            var terminal = Assert.Single(controlPlane.Events);
-            Assert.Equal(cancelBeforeRecovery ? "task.cancelled" : "task.failed", terminal.EventType);
-            Assert.Equal(cancelBeforeRecovery ? null : "CODEX_PENDING_INTERACTION_NOT_RESUMABLE", terminal.ErrorCode);
-            Assert.True(Directory.Exists(options.Value.CodexHome));
+            Assert.Equal(0, fixture.ControlPlane.UserInputPollCount);
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item =>
+                item.EventType is "codex.turn.starting" or "codex.turn.started" or "task.completed");
+            Assert.Contains(fixture.ControlPlane.Events, item => item.EventType == "task.cancelled");
+            Assert.False(File.Exists(fixture.RequestLogPath));
         }
         finally
         {
-            root.Delete(recursive: true);
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(TaskUserInputStatusValue.Answered)]
+    [InlineData(TaskUserInputStatusValue.Pending)]
+    public async System.Threading.Tasks.Task ReclaimedDurableAnswerContinuesSameThreadWithOneNewTurn(
+        TaskUserInputStatusValue inputStatus)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(inputStatus: inputStatus);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider(),
+                userInputWaiter: new PollingUserInputWaiter(
+                    fixture.ControlPlane,
+                    fixture.Options,
+                    new FastContinuationWindowTimeProvider()));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            var starting = Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+            var started = Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.started");
+            Assert.Equal($"codex-continuation-starting:{fixture.ContinuationInputId:N}", starting.ClientEventId);
+            Assert.Equal($"codex-continuation-started:{fixture.ContinuationInputId:N}", started.ClientEventId);
+            Assert.Equal(fixture.ContinuationInputId, starting.ContinuationInputId);
+            Assert.Equal(fixture.ContinuationInputId, started.ContinuationInputId);
+            Assert.Equal("old-thread", starting.CodexThreadId);
+            Assert.Equal("old-thread", started.CodexThreadId);
+            Assert.Equal("new-turn", started.CodexTurnId);
+            var startAppend = Assert.Single(fixture.ControlPlane.AppendCalls, call => call.Request.EventType == "codex.turn.starting");
+            Assert.Equal(starting.ClientEventId, startAppend.IdempotencyKey);
+            Assert.Equal("continuation-owner", startAppend.LeaseOwner);
+            Assert.Equal(1, File.ReadAllLines(fixture.RequestLogPath).Count(line => line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal)));
+            var turnStart = File.ReadAllText(fixture.RequestLogPath);
+            Assert.Contains("Choose one", turnStart, StringComparison.Ordinal);
+            Assert.Contains("alpha", turnStart, StringComparison.Ordinal);
+            Assert.DoesNotContain("recover the interrupted original side effects", turnStart, StringComparison.Ordinal);
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+            Assert.False(File.Exists(fixture.ResponseLogPath) && new FileInfo(fixture.ResponseLogPath).Length > 0);
+            Assert.Contains(fixture.ControlPlane.Events, item => item.EventType == "task.completed");
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("deduplicated")]
+    [InlineData("unknown")]
+    public async System.Threading.Tasks.Task ContinuationClaimErrorsNeverStartANativeTurn(string disposition)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(startingDisposition: disposition);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.started");
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task LeaseLossBeforeContinuationClaimNeverStartsANativeTurn()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(loseLeaseBeforeClaim: true);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item =>
+                item.EventType is "codex.turn.starting" or "codex.turn.started" or "task.completed");
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task UncertainContinuationTurnStartIsNeverReissued()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(uncertainTurnStart: true);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.Single(File.ReadAllLines(fixture.RequestLogPath), line => line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal));
+            Assert.Single(fixture.ControlPlane.Events,
+                item => item.EventType == "codex.turn.starting" && item.ContinuationInputId == fixture.ContinuationInputId);
+            Assert.DoesNotContain(fixture.ControlPlane.Events,
+                item => item.EventType == "codex.turn.started" && item.ContinuationInputId == fixture.ContinuationInputId);
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "task.completed");
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AcceptedContinuationTurnIsAuditedBeforeCancellationInterruptsIt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(cancelAfterContinuationStarted: true);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            var started = Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.started");
+            Assert.Equal(fixture.ContinuationInputId, started.ContinuationInputId);
+            Assert.Equal("new-turn", started.CodexTurnId);
+            Assert.Contains(File.ReadAllLines(fixture.InterruptLogPath), line => line.Contains("turn/interrupt", StringComparison.Ordinal));
+            Assert.Contains(fixture.ControlPlane.Events, item => item.EventType == "task.cancelled");
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "task.completed");
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task ConfirmedContinuationResumesSameTurnAfterNativeChildRestart()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(restartAfterContinuationStart: true);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.Single(fixture.ControlPlane.Events,
+                item => item.EventType == "codex.turn.started" && item.ContinuationInputId == fixture.ContinuationInputId);
+            Assert.Single(File.ReadAllLines(fixture.RequestLogPath), line => line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal));
+            Assert.Contains(fixture.ControlPlane.Events, item => item.EventType == "task.completed");
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":\"A method is deprecated\"}}")]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":\"A method is deprecated\",\"details\":null}}")]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":\"A method is deprecated\",\"details\":\"Use the replacement method\"}}")]
+    public async System.Threading.Tasks.Task DeprecationNoticeAfterHistoryAllowsContinuation(string notification)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(protocolActivityAfterThreadRead: notification);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.Single(fixture.ControlPlane.Events,
+                item => item.EventType == "codex.turn.started" && item.ContinuationInputId == fixture.ContinuationInputId);
+            Assert.Single(File.ReadAllLines(fixture.RequestLogPath), line =>
+                line.Contains("\"method\":\"turn/start\"", StringComparison.Ordinal));
+            Assert.Contains(fixture.ControlPlane.Events, item => item.EventType == "task.completed");
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"details\":\"missing summary\"}}")]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":1}}")]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":\"deprecated\",\"details\":false}}")]
+    [InlineData("{\"method\":\"deprecationNotice\",\"params\":{\"summary\":\"deprecated\",\"extra\":true}}")]
+    public async System.Threading.Tasks.Task InvalidDeprecationNoticeAfterHistoryRejectsContinuation(string notification)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(protocolActivityAfterThreadRead: notification);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item =>
+                item.EventType is "codex.turn.starting" or "codex.turn.started" or "task.completed");
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task ItemActivityAfterHistoryNeverStartsAContinuation(bool injectDuringClaim)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(
+            injectUnsafeActivityAfterThreadRead: !injectDuringClaim,
+            injectUnsafeActivityDuringClaim: injectDuringClaim);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider(),
+                userInputWaiter: new PollingUserInputWaiter(
+                    fixture.ControlPlane,
+                    fixture.Options,
+                    new FastContinuationWindowTimeProvider()));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.started");
+            if (injectDuringClaim)
+            {
+                Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+            }
+            else
+            {
+                Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+            }
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "dynamicToolCall")]
+    [InlineData(true, "agentMessage")]
+    public async System.Threading.Tasks.Task WritableOrEffectfulHistoryCannotBeContinued(bool writeFiles, string historyItemType)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(
+            writeFiles: writeFiles,
+            historyItemType: historyItemType);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.DoesNotContain(fixture.ControlPlane.Events, item =>
+                item.EventType is "codex.turn.starting" or "codex.turn.started" or "task.completed");
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task ReissuedInputRequestNeverGetsAnAnswerOrContinuationTurn(bool injectDuringClaim)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fixture = await CreateContinuationFixtureAsync(
+            injectRequestAfterThreadRead: !injectDuringClaim,
+            injectRequestDuringClaim: injectDuringClaim);
+        try
+        {
+            var worker = new DeviceNodeWorker(
+                fixture.Options,
+                fixture.ControlPlane,
+                NullLogger<DeviceNodeWorker>.Instance,
+                timeProvider: new FastContinuationWindowTimeProvider());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            await worker.ExecuteClaimAsync(
+                fixture.Claim,
+                Jarvis.Application.Devices.CapabilityPolicy.Create(fixture.Options.Value.Capabilities.ToEnvelope()),
+                deadline.Token);
+
+            Assert.False(File.Exists(fixture.RequestLogPath));
+            Assert.Equal(0, fixture.ControlPlane.ResolveUserInputCalls);
+            Assert.False(File.Exists(fixture.ResponseLogPath) && new FileInfo(fixture.ResponseLogPath).Length > 0);
+            if (!injectDuringClaim)
+            {
+                Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+            }
+            else
+            {
+                Assert.Single(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.starting");
+                Assert.DoesNotContain(fixture.ControlPlane.Events, item => item.EventType == "codex.turn.started");
+            }
+        }
+        finally
+        {
+            fixture.Root.Delete(recursive: true);
         }
     }
 
@@ -2320,6 +2846,210 @@ done
                 value,
                 JsonOptions));
             return document.RootElement.GetProperty("decision").GetString();
+        }
+    }
+
+    private static async Task<ContinuationFixture> CreateContinuationFixtureAsync(
+        TaskUserInputStatusValue inputStatus = TaskUserInputStatusValue.Answered,
+        bool cancelBeforeRuntime = false,
+        bool writeFiles = false,
+        string historyItemType = "agentMessage",
+        bool injectRequestAfterThreadRead = false,
+        bool injectRequestDuringClaim = false,
+        bool injectUnsafeActivityAfterThreadRead = false,
+        bool injectUnsafeActivityDuringClaim = false,
+        string? protocolActivityAfterThreadRead = null,
+        string? startingDisposition = null,
+        bool cancelAfterContinuationStarted = false,
+        bool loseLeaseBeforeClaim = false,
+        bool uncertainTurnStart = false,
+        bool restartAfterContinuationStart = false)
+    {
+        var root = Directory.CreateTempSubdirectory("jarvis-continuation-recovery-");
+        var requestLogPath = Path.Combine(root.FullName, "turn-start-requests.jsonl");
+        var responseLogPath = Path.Combine(root.FullName, "stale-responses.jsonl");
+        var interruptLogPath = Path.Combine(root.FullName, "interrupt-requests.jsonl");
+        var claimMarkerPath = Path.Combine(root.FullName, "continuation-claim-recorded");
+        var processMarkerPath = Path.Combine(root.FullName, "first-process-started");
+        var scriptPath = Path.Combine(root.FullName, "fake-codex.sh");
+        var historyPath = Path.Combine(root.FullName, "thread-read.jsonl");
+        var threadItem = historyItemType == "agentMessage"
+            ? "{\"id\":\"old-message\",\"type\":\"agentMessage\",\"text\":\"interrupted\"}"
+            : $"{{\"id\":\"old-message\",\"type\":\"{historyItemType}\"}}";
+        var history = "{\"id\":3,\"result\":{\"thread\":{\"id\":\"old-thread\",\"turns\":[{\"id\":\"old-turn\",\"status\":\"interrupted\",\"itemsView\":\"full\",\"items\":["
+            + threadItem
+            + "]}]}}}\n";
+        await File.WriteAllTextAsync(historyPath, history);
+
+        var staleRequest = "{\"id\":99,\"method\":\"item/tool/requestUserInput\",\"params\":{\"isBlocking\":false,\"itemId\":\"old-item\",\"questions\":[{\"header\":\"Choice\",\"id\":\"choice\",\"question\":\"Choose one\"}],\"threadId\":\"old-thread\",\"turnId\":\"old-turn\"}}";
+        var script = """
+#!/bin/sh
+profile_id=""
+for argument in "$@"; do
+  case "$argument" in
+    default_permissions=*) profile_id=$(echo "$argument" | sed 's/^default_permissions="//; s/"$//');;
+  esac
+done
+if [ ! -f '__PROCESS_MARKER__' ]; then touch '__PROCESS_MARKER__'; first=1; else first=0; fi
+__CLAIM_WATCHER__
+while IFS= read -r line; do
+  if echo "$line" | grep -q '"method":"initialize"'; then echo '{"id":1,"result":{}}'; fi
+  if echo "$line" | grep -q '"method":"thread/resume"'; then printf '{"id":2,"result":{"thread":{"id":"old-thread"},"activePermissionProfile":{"id":"%s"}}}\n' "$profile_id"; if [ "$first" = 0 ] && [ "__RESTART__" = "true" ]; then echo '{"method":"turn/completed","params":{"threadId":"old-thread","turn":{"id":"new-turn","status":"completed","itemsView":"full","items":[{"id":"new-message","type":"agentMessage","phase":"final_answer","text":"resumed answer"}]}}}'; fi; fi
+  if echo "$line" | grep -q '"method":"thread/read"'; then
+    cat '__HISTORY_PATH__'
+    __READ_REISSUE__
+    __READ_ACTIVITY__
+  fi
+  if echo "$line" | grep -q '"method":"turn/start"'; then echo "$line" >> '__REQUEST_LOG__'; if [ "__UNCERTAIN__" = "true" ]; then exit 19; fi; if [ "__RESTART__" = "true" ] && [ "$first" = 1 ]; then echo '{"id":4,"result":{"turn":{"id":"new-turn"}}}'; exit 17; fi; echo '{"id":4,"result":{"turn":{"id":"new-turn"}}}'; echo '{"method":"turn/completed","params":{"threadId":"old-thread","turn":{"id":"new-turn","status":"completed","itemsView":"full","items":[{"id":"new-message","type":"agentMessage","phase":"final_answer","text":"continued answer"}]}}}'; fi
+  if echo "$line" | grep -q '"method":"turn/interrupt"'; then echo "$line" >> '__INTERRUPT_LOG__'; echo '{"id":5,"result":{}}'; fi
+  if echo "$line" | grep -q '"id":99,"result"'; then echo "$line" >> '__RESPONSE_LOG__'; fi
+done
+""";
+        var staleActivity = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"delta\":\"stale\",\"itemId\":\"old-message\",\"threadId\":\"old-thread\",\"turnId\":\"old-turn\"}}";
+        var claimPayload = injectUnsafeActivityDuringClaim ? staleActivity : staleRequest;
+        var injectClaimPayload = injectRequestDuringClaim || injectUnsafeActivityDuringClaim;
+        var claimWatcher = injectClaimPayload
+            ? "(while [ ! -f '__CLAIM_MARKER__' ]; do sleep 0.005; done; printf '%s\\n' '" + claimPayload + "') &"
+            : string.Empty;
+        var readReissue = injectRequestAfterThreadRead
+            ? "printf '%s\\n' '" + staleRequest + "'"
+            : string.Empty;
+        var readActivity = injectUnsafeActivityAfterThreadRead
+            ? "printf '%s\\n' '" + staleActivity + "'"
+            : protocolActivityAfterThreadRead is null
+                ? string.Empty
+                : "printf '%s\\n' '" + protocolActivityAfterThreadRead + "'";
+        script = script
+            .Replace("__CLAIM_WATCHER__", claimWatcher, StringComparison.Ordinal)
+            .Replace("__READ_REISSUE__", readReissue, StringComparison.Ordinal)
+            .Replace("__READ_ACTIVITY__", readActivity, StringComparison.Ordinal)
+            .Replace("__PROCESS_MARKER__", processMarkerPath, StringComparison.Ordinal)
+            .Replace("__RESTART__", restartAfterContinuationStart ? "true" : "false", StringComparison.Ordinal)
+            .Replace("__UNCERTAIN__", uncertainTurnStart ? "true" : "false", StringComparison.Ordinal)
+            .Replace("__HISTORY_PATH__", historyPath, StringComparison.Ordinal)
+            .Replace("__REQUEST_LOG__", requestLogPath, StringComparison.Ordinal)
+            .Replace("__RESPONSE_LOG__", responseLogPath, StringComparison.Ordinal)
+            .Replace("__INTERRUPT_LOG__", interruptLogPath, StringComparison.Ordinal)
+            .Replace("__CLAIM_MARKER__", claimMarkerPath, StringComparison.Ordinal);
+        await File.WriteAllTextAsync(scriptPath, script);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var taskId = Guid.NewGuid();
+        var executionId = Guid.NewGuid();
+        var deviceId = Guid.NewGuid();
+        var continuationInputId = Guid.NewGuid();
+        var questions = new[] { new TaskUserInputQuestion("Choice", "choice", "Choose one") };
+        var answers = new Dictionary<string, TaskUserInputAnswer>(StringComparer.Ordinal)
+        {
+            ["choice"] = new(["alpha"])
+        };
+        var controlPlane = new RecordingControlPlane
+        {
+            CancelWhenTaskRead = cancelBeforeRuntime,
+            FailLeaseRenewal = loseLeaseBeforeClaim,
+            UserInputAnswerAfterPolls = inputStatus == TaskUserInputStatusValue.Pending ? 2 : 0,
+            UserInputAnswers = answers,
+            UserInputResponse = new DeviceTaskUserInputResponse(
+                taskId,
+                executionId,
+                "99",
+                "old-item",
+                "old-thread",
+                "old-turn",
+                questions,
+                inputStatus,
+                inputStatus == TaskUserInputStatusValue.Answered ? answers : null,
+                null,
+                RequestIdIsString: false,
+                ContinuationInputId: continuationInputId),
+            ContinuationStartingDisposition = startingDisposition,
+            ContinuationClaimMarkerPath = injectRequestDuringClaim || injectUnsafeActivityDuringClaim ? claimMarkerPath : null,
+            CancelWhenContinuationStarted = cancelAfterContinuationStarted
+        };
+        var task = await controlPlane.GetTaskAsync(taskId, CancellationToken.None);
+        var execution = new TaskExecutionResponse(
+            executionId,
+            taskId,
+            deviceId,
+            WorkerKindValue.Codex,
+            null,
+            "old-thread",
+            "old-turn",
+            TaskExecutionStatusValue.Recovering,
+            "{}",
+            null,
+            [],
+            1,
+            null,
+            1,
+            CodexTurnStartRequestedAtMs: 1);
+        task = task with { Status = TaskStatusValue.Recovering, Execution = execution };
+        var envelope = new CapabilityEnvelopeContract(
+            ReadFiles: true,
+            WriteFiles: writeFiles,
+            RunCommands: false,
+            Network: false,
+            AllowedRoots: [root.FullName]);
+        var claim = new DeviceTaskClaimResponse(true, task, execution, "continuation-owner", 30_000, envelope);
+        var options = Options.Create(new DeviceNodeOptions
+        {
+            CodexBinaryPath = scriptPath,
+            CodexArguments = [],
+            CodexHome = CreateSecureDirectory(Path.Combine(root.FullName, "codex-home")),
+            MaxRestartAttempts = restartAfterContinuationStart ? 1 : 0,
+            RestartDelayMs = 1,
+            HeartbeatIntervalMs = 30_000,
+            PollingIntervalMs = 100,
+            Capabilities = new CapabilityEnvelopeOptions
+            {
+                ReadFiles = true,
+                WriteFiles = writeFiles,
+                AllowedRoots = [root.FullName]
+            }
+        });
+
+        return new ContinuationFixture(
+            root,
+            controlPlane,
+            task,
+            execution,
+            claim,
+            options,
+            requestLogPath,
+            responseLogPath,
+            interruptLogPath,
+            continuationInputId);
+    }
+
+    private sealed record ContinuationFixture(
+        DirectoryInfo Root,
+        RecordingControlPlane ControlPlane,
+        TaskResponse Task,
+        TaskExecutionResponse Execution,
+        DeviceTaskClaimResponse Claim,
+        IOptions<DeviceNodeOptions> Options,
+        string RequestLogPath,
+        string ResponseLogPath,
+        string InterruptLogPath,
+        Guid ContinuationInputId);
+
+    private sealed class FastContinuationWindowTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period)
+        {
+            var effectiveDueTime = dueTime > TimeSpan.FromMilliseconds(9_500)
+                && dueTime <= TimeSpan.FromMilliseconds(9_750)
+                && period == Timeout.InfiniteTimeSpan
+                ? TimeSpan.FromMilliseconds(50)
+                : dueTime;
+            return TimeProvider.System.CreateTimer(callback, state, effectiveDueTime, period);
         }
     }
 
@@ -2417,6 +3147,7 @@ done
         public Queue<ApprovalStatusValue> ApprovalStatuses { get; set; } = new([ApprovalStatusValue.Pending]);
         public int ApprovalPollCount { get; private set; }
         public ConcurrentQueue<DeviceTaskEventRequest> Events { get; } = new();
+        public ConcurrentQueue<(DeviceTaskEventRequest Request, string LeaseOwner, string IdempotencyKey)> AppendCalls { get; } = new();
         public DeviceApprovalRequest? CreatedApproval { get; private set; }
         public int UserInputAnswerAfterPolls { get; set; }
         public int UserInputPollCount { get; private set; }
@@ -2425,6 +3156,9 @@ done
         public bool CancellationRequested { get; set; }
         public bool CancelWhenTaskRead { get; set; }
         public bool CancelWhenTurnStarting { get; set; }
+        public bool CancelWhenContinuationStarted { get; set; }
+        public string? ContinuationStartingDisposition { get; set; }
+        public string? ContinuationClaimMarkerPath { get; set; }
         public int FailTaskReads { get; set; }
         public TaskStatusValue LastTaskStatus { get; private set; } = TaskStatusValue.Running;
         public IReadOnlyDictionary<string, TaskUserInputAnswer>? UserInputAnswers { get; set; }
@@ -2507,9 +3241,43 @@ done
         public System.Threading.Tasks.Task<DeviceTaskEventResponse> AppendEventAsync(Guid taskId, DeviceTaskEventRequest request, string leaseOwner, string idempotencyKey, CancellationToken cancellationToken)
         {
             Events.Enqueue(request);
+            AppendCalls.Enqueue((request, leaseOwner, idempotencyKey));
+            if (request.EventType == "codex.turn.starting" && request.ContinuationInputId is not null)
+            {
+                if (ContinuationClaimMarkerPath is not null)
+                {
+                    File.WriteAllText(ContinuationClaimMarkerPath, "claimed");
+                    Thread.Sleep(75);
+                }
+
+                if (ContinuationStartingDisposition == "conflict")
+                {
+                    throw new DeviceNodeControlPlaneException(HttpStatusCode.Conflict, "Continuation claim conflict.");
+                }
+                if (ContinuationStartingDisposition == "unknown")
+                {
+                    throw new HttpRequestException("Continuation claim response was lost.");
+                }
+                if (ContinuationStartingDisposition == "deduplicated")
+                {
+                    return System.Threading.Tasks.Task.FromResult(new DeviceTaskEventResponse(
+                        taskId, request.ExecutionId, true, true, TaskStatusValue.Running, TaskExecutionStatusValue.Running));
+                }
+            }
             if (CancelWhenTurnStarting && request.EventType == "codex.turn.starting")
             {
                 CancellationRequested = true;
+            }
+            if (request.EventType == "codex.turn.started" && request.ContinuationInputId is not null)
+            {
+                // The real projection hides an answered input after its
+                // continuation start is audited, so a child restart resumes
+                // the known new turn instead of proposing another continuation.
+                UserInputResponse = null;
+                if (CancelWhenContinuationStarted)
+                {
+                    CancellationRequested = true;
+                }
             }
             if (request.EventType == "task.completed")
             {

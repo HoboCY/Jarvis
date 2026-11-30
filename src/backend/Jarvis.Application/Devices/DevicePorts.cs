@@ -228,6 +228,48 @@ public sealed class DeviceCoordinationService(IDeviceStore store, ITaskUserInput
             return Task.FromResult(new DeviceOperation<DeviceTaskEventResponse>(DeviceOperationStatus.Invalid, Detail: "Device task event is invalid."));
         }
 
+        if (request.ContinuationInputId is Guid continuationInputId
+            && (continuationInputId == Guid.Empty
+                || request.EventType is not ("codex.turn.starting" or "codex.turn.started")))
+        {
+            return Task.FromResult(new DeviceOperation<DeviceTaskEventResponse>(
+                DeviceOperationStatus.Invalid,
+                Detail: "A continuation input identifier is only valid on Codex turn lifecycle events."));
+        }
+
+        if (request.ContinuationInputId is Guid startingInputId
+            && request.EventType == "codex.turn.starting"
+            && !string.Equals(request.ClientEventId, $"codex-continuation-starting:{startingInputId:N}", StringComparison.Ordinal))
+        {
+            return Task.FromResult(new DeviceOperation<DeviceTaskEventResponse>(
+                DeviceOperationStatus.Invalid,
+                Detail: "A Codex continuation start requires its deterministic client event identifier."));
+        }
+
+        if (request.ContinuationInputId is not null
+            && (string.IsNullOrWhiteSpace(request.CodexThreadId)
+                || (request.EventType == "codex.turn.starting" && request.CodexTurnId is not null)
+                || (request.EventType == "codex.turn.started" && string.IsNullOrWhiteSpace(request.CodexTurnId))))
+        {
+            return Task.FromResult(new DeviceOperation<DeviceTaskEventResponse>(
+                DeviceOperationStatus.Invalid,
+                Detail: "A Codex continuation event requires its thread and turn identifiers."));
+        }
+
+        if (request.ContinuationInputId is not null
+            && (request.PayloadJson is not null
+                || request.ProgressSummary is not null
+                || request.ResultSummary is not null
+                || request.ResultPayloadJson is not null
+                || request.Artifacts is { Count: > 0 }
+                || request.ErrorCode is not null
+                || request.ErrorMessage is not null))
+        {
+            return Task.FromResult(new DeviceOperation<DeviceTaskEventResponse>(
+                DeviceOperationStatus.Invalid,
+                Detail: "A Codex continuation event can carry identifiers only."));
+        }
+
         var normalized = request with { ClientEventId = request.ClientEventId.Trim(), EventType = request.EventType.Trim() };
         if (!SupportedTaskEventTypes.Contains(normalized.EventType))
         {

@@ -32,6 +32,7 @@ public sealed class EfDeviceStore(
     private const long DeviceHeartbeatFreshnessMs = 60_000;
     private const long ApprovalLifetimeMs = 5 * 60_000;
     private const int MaxLeaseWriteAttempts = 3;
+    private const string ContinuationStartClientEventPrefix = "codex-continuation-starting:";
 
     public async Task<DeviceOperation<DeviceListResponse>> ListOwnedAsync(
         Guid userId,
@@ -469,7 +470,7 @@ public sealed class EfDeviceStore(
         // This device-only projection retains answered interaction identity for
         // restart safety, without returning answers. Expired-but-unsettled input
         // also cannot be replayed. The UI exposes only actionable pending input.
-        var pendingUserInput = await db.TaskUserInputRequests.AsNoTracking()
+        var userInputCandidates = await db.TaskUserInputRequests.AsNoTracking()
             .Where(item => item.TaskId == taskId
                 && task.Status != DomainTaskStatus.Succeeded
                 && task.Status != DomainTaskStatus.Failed
@@ -478,7 +479,11 @@ public sealed class EfDeviceStore(
                 && (item.Status == TaskUserInputRequestStatus.Answered
                     || item.Status == TaskUserInputRequestStatus.Pending))
             .OrderByDescending(item => item.CreatedAtMs)
-            .FirstOrDefaultAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
+        var startedContinuationInputIds = await GetStartedContinuationInputIdsAsync(
+            taskId, execution?.Id, deviceId, cancellationToken);
+        var pendingUserInput = userInputCandidates.FirstOrDefault(item =>
+            item.Status != TaskUserInputRequestStatus.Answered || !startedContinuationInputIds.Contains(item.Id));
         return new(DeviceOperationStatus.Succeeded, ToTaskResponse(task, execution, pendingUserInput));
     }
 
@@ -490,6 +495,14 @@ public sealed class EfDeviceStore(
         string? idempotencyKey,
         CancellationToken cancellationToken)
     {
+        if (!TryValidateContinuationEventRequest(request, out var continuationValidationError))
+        {
+            return Invalid<DeviceTaskEventResponse>(continuationValidationError);
+        }
+
+        var isContinuationStarting = request.EventType == "codex.turn.starting"
+            && request.ContinuationInputId is not null;
+
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 200)
         {
             return Invalid<DeviceTaskEventResponse>("The Idempotency-Key header is required.");
@@ -506,6 +519,11 @@ public sealed class EfDeviceStore(
         var existingIdempotency = await FindIdempotencyAsync(device.UserId, scope, idempotencyKey, cancellationToken);
         if (existingIdempotency is not null)
         {
+            if (isContinuationStarting)
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "A Codex continuation start can only be accepted once.");
+            }
+
             return Replay<DeviceTaskEventResponse>(existingIdempotency, requestHash, json => JsonSerializer.Deserialize<DeviceTaskEventResponse>(json, JsonOptions));
         }
 
@@ -514,9 +532,12 @@ public sealed class EfDeviceStore(
             item.TaskId == taskId && item.DeviceId == deviceId && item.ClientEventId == request.ClientEventId, cancellationToken);
         if (existing is not null)
         {
-            if (!string.Equals(existing.EventType, request.EventType, StringComparison.Ordinal)
-                || !string.Equals(existing.PayloadJson, request.PayloadJson ?? "{}", StringComparison.Ordinal)
-                || existing.ExecutionId != request.ExecutionId)
+            if (isContinuationStarting)
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "A Codex continuation start can only be accepted once.");
+            }
+
+            if (!MatchesExistingTaskEvent(existing, request))
             {
                 return new(DeviceOperationStatus.Conflict, Detail: "ClientEventId was already used with a different event.");
             }
@@ -593,7 +614,56 @@ public sealed class EfDeviceStore(
                 return Invalid<DeviceTaskEventResponse>(artifactError);
             }
         }
-        if (string.Equals(request.EventType, "codex.turn.starting", StringComparison.Ordinal))
+        if (isContinuationStarting)
+        {
+            var continuationInputId = request.ContinuationInputId!.Value;
+            var continuationInput = await db.TaskUserInputRequests.SingleOrDefaultAsync(item =>
+                item.Id == continuationInputId
+                && item.DeviceId == deviceId
+                && item.TaskId == taskId
+                && item.ExecutionId == execution.Id,
+                cancellationToken);
+            var threadId = request.CodexThreadId!.Trim();
+            var previousTurnId = execution.CodexTurnId;
+            var matchingInputCount = previousTurnId is null
+                ? 0
+                : await db.TaskUserInputRequests.AsNoTracking().CountAsync(item =>
+                    item.DeviceId == deviceId
+                    && item.TaskId == taskId
+                    && item.ExecutionId == execution.Id
+                    && item.ThreadId == threadId
+                    && item.TurnId == previousTurnId
+                    && (item.Status == TaskUserInputRequestStatus.Pending
+                        || item.Status == TaskUserInputRequestStatus.Answered),
+                    cancellationToken);
+            var policy = BuildExecutionPolicy(execution.MetadataJson);
+            if (continuationInput is null
+                || continuationInput.Status != TaskUserInputRequestStatus.Answered
+                || matchingInputCount != 1
+                || task.Status != DomainTaskStatus.Running
+                || execution.Status != TaskExecutionStatus.Running
+                || previousTurnId is null
+                || !string.Equals(continuationInput.ThreadId, threadId, StringComparison.Ordinal)
+                || !string.Equals(continuationInput.TurnId, previousTurnId, StringComparison.Ordinal)
+                || !string.Equals(execution.CodexThreadId, threadId, StringComparison.Ordinal)
+                || policy is null
+                || policy.WriteFiles
+                || policy.RunCommands
+                || policy.Network)
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "The answered input is not eligible for a read-only Codex continuation.");
+            }
+
+            if (!execution.MarkCodexContinuationStarting(threadId, previousTurnId, nowMs))
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "The Codex continuation turn changed before its start intent was recorded.");
+            }
+
+            payload = JsonSerializer.Serialize(
+                new ContinuationAudit(continuationInputId, threadId, previousTurnId),
+                JsonOptions);
+        }
+        else if (string.Equals(request.EventType, "codex.turn.starting", StringComparison.Ordinal))
         {
             if (string.IsNullOrWhiteSpace(request.CodexThreadId) || request.CodexTurnId is not null)
             {
@@ -605,8 +675,48 @@ public sealed class EfDeviceStore(
                 return new(DeviceOperationStatus.Conflict, Detail: "The Codex turn-start intent was already recorded.");
             }
         }
+        else if (request.EventType == "codex.turn.started" && request.ContinuationInputId is Guid continuationInputId)
+        {
+            var expectedClientEventId = $"{ContinuationStartClientEventPrefix}{continuationInputId:N}";
+            var startingEvent = await db.TaskEvents.AsNoTracking().SingleOrDefaultAsync(item =>
+                item.TaskId == taskId
+                && item.DeviceId == deviceId
+                && item.ExecutionId == execution.Id
+                && item.EventType == "codex.turn.starting"
+                && item.ClientEventId == expectedClientEventId,
+                cancellationToken);
+            var threadId = request.CodexThreadId!.Trim();
+            var newTurnId = request.CodexTurnId!.Trim();
+            if (startingEvent is null
+                || !TryReadContinuationAudit(startingEvent.PayloadJson, out var startingAudit)
+                || startingAudit.ContinuationInputId != continuationInputId
+                || string.IsNullOrWhiteSpace(startingAudit.PreviousTurnId)
+                || !string.Equals(startingAudit.ThreadId, threadId, StringComparison.Ordinal)
+                || !string.Equals(execution.CodexThreadId, threadId, StringComparison.Ordinal)
+                || execution.CodexTurnId is not null
+                || execution.CodexTurnStartRequestedAtMs is null
+                || string.Equals(startingAudit.PreviousTurnId, newTurnId, StringComparison.Ordinal))
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "The Codex continuation turn does not match its persisted start intent.");
+            }
+
+            if (!execution.SetCodexTurn(threadId, newTurnId))
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "The Codex continuation turn could not replace the persisted start intent.");
+            }
+            payload = JsonSerializer.Serialize(
+                new ContinuationAudit(continuationInputId, threadId, startingAudit.PreviousTurnId, newTurnId),
+                JsonOptions);
+        }
         else if (string.Equals(request.EventType, "codex.turn.started", StringComparison.Ordinal))
         {
+            if (execution.CodexTurnId is null
+                && execution.CodexTurnStartRequestedAtMs is not null
+                && await HasOutstandingContinuationIntentAsync(taskId, deviceId, execution.Id, cancellationToken).ConfigureAwait(false))
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "A Codex continuation turn-started event requires its continuation identifier.");
+            }
+
             if (string.IsNullOrWhiteSpace(request.CodexThreadId)
                 || string.IsNullOrWhiteSpace(request.CodexTurnId)
                 || execution.CodexTurnStartRequestedAtMs is null
@@ -615,7 +725,10 @@ public sealed class EfDeviceStore(
                 return Invalid<DeviceTaskEventResponse>("A Codex turn-started event must complete the persisted start intent for the same thread.");
             }
 
-            execution.SetCodexTurn(request.CodexThreadId, request.CodexTurnId);
+            if (!execution.SetCodexTurn(request.CodexThreadId, request.CodexTurnId))
+            {
+                return new(DeviceOperationStatus.Conflict, Detail: "A Codex execution cannot switch turns without a persisted start intent.");
+            }
         }
         else if (request.CodexThreadId is not null || request.CodexTurnId is not null)
         {
@@ -635,8 +748,12 @@ public sealed class EfDeviceStore(
         }
         else if (string.Equals(request.EventType, "task.recovering", StringComparison.OrdinalIgnoreCase))
         {
-            task.MarkRecovering(nowMs, preserveLease: true);
-            execution.MarkRecovering(nowMs);
+            if (!await ShouldPreserveCodexInputStateAsync(task, execution, nowMs, cancellationToken).ConfigureAwait(false))
+            {
+                task.MarkRecovering(nowMs, preserveLease: true);
+                execution.MarkRecovering(nowMs);
+            }
+
             var pendingApprovals = await db.Approvals
                 .Where(item => item.TaskId == taskId && item.Status == ApprovalStatus.Pending)
                 .ToListAsync(cancellationToken);
@@ -1313,6 +1430,189 @@ public sealed class EfDeviceStore(
             request.RequestIdIsString);
     }
 
+    private async Task<bool> ShouldPreserveCodexInputStateAsync(
+        DomainTask task,
+        TaskExecution execution,
+        long nowMs,
+        CancellationToken cancellationToken)
+    {
+        if (task.Status == DomainTaskStatus.WaitingForUserInput
+            && execution.Status == TaskExecutionStatus.WaitingForUserInput)
+        {
+            return await db.TaskUserInputRequests.AsNoTracking().AnyAsync(item =>
+                item.TaskId == task.Id
+                && item.ExecutionId == execution.Id
+                && item.DeviceId == execution.DeviceId
+                && item.Status == TaskUserInputRequestStatus.Pending
+                && (item.ExpiresAtMs == null || item.ExpiresAtMs > nowMs),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (task.Status != DomainTaskStatus.Running
+            || execution.Status != TaskExecutionStatus.Running
+            || execution.CodexThreadId is null
+            || execution.CodexTurnId is null)
+        {
+            return false;
+        }
+
+        var policy = BuildExecutionPolicy(execution.MetadataJson);
+        if (policy is null || policy.WriteFiles || policy.RunCommands || policy.Network)
+        {
+            return false;
+        }
+
+        var answeredInputIds = await db.TaskUserInputRequests.AsNoTracking()
+            .Where(item => item.TaskId == task.Id
+                && item.ExecutionId == execution.Id
+                && item.DeviceId == execution.DeviceId
+                && item.Status == TaskUserInputRequestStatus.Answered
+                && item.ThreadId == execution.CodexThreadId
+                && item.TurnId == execution.CodexTurnId)
+            .Select(item => item.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (answeredInputIds.Count == 0)
+        {
+            return false;
+        }
+
+        var startedInputIds = await GetStartedContinuationInputIdsAsync(
+            task.Id, execution.Id, execution.DeviceId, cancellationToken).ConfigureAwait(false);
+        return answeredInputIds.Any(inputId => !startedInputIds.Contains(inputId));
+    }
+
+    private async Task<HashSet<Guid>> GetStartedContinuationInputIdsAsync(
+        Guid taskId,
+        Guid? executionId,
+        Guid? deviceId,
+        CancellationToken cancellationToken)
+    {
+        var startingEvents = await db.TaskEvents.AsNoTracking()
+            .Where(item => item.TaskId == taskId
+                && item.EventType == "codex.turn.starting"
+                && (executionId == null || item.ExecutionId == executionId)
+                && (deviceId == null || item.DeviceId == deviceId))
+            .Select(item => new { item.ClientEventId, item.PayloadJson })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var inputIds = new HashSet<Guid>();
+        foreach (var startingEvent in startingEvents)
+        {
+            var inputId = ParseContinuationInputId(startingEvent.ClientEventId);
+            if (inputId is Guid id
+                && TryReadContinuationAudit(startingEvent.PayloadJson, out var audit)
+                && audit.ContinuationInputId == id)
+            {
+                inputIds.Add(id);
+            }
+        }
+
+        return inputIds;
+    }
+
+    private async Task<bool> HasOutstandingContinuationIntentAsync(
+        Guid taskId,
+        Guid deviceId,
+        Guid executionId,
+        CancellationToken cancellationToken)
+    {
+        var startingEvent = await db.TaskEvents.AsNoTracking()
+            .Where(item => item.TaskId == taskId
+                && item.DeviceId == deviceId
+                && item.ExecutionId == executionId
+                && item.EventType == "codex.turn.starting")
+            .OrderByDescending(item => item.Sequence)
+            .Select(item => new { item.ClientEventId, item.PayloadJson })
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var inputId = ParseContinuationInputId(startingEvent?.ClientEventId);
+        return inputId is Guid id
+            && TryReadContinuationAudit(startingEvent!.PayloadJson, out var audit)
+            && audit.ContinuationInputId == id
+            && audit.NewTurnId is null;
+    }
+
+    private static Guid? ParseContinuationInputId(string? clientEventId)
+    {
+        if (clientEventId is null
+            || !clientEventId.StartsWith(ContinuationStartClientEventPrefix, StringComparison.Ordinal)
+            || !Guid.TryParseExact(clientEventId.AsSpan(ContinuationStartClientEventPrefix.Length), "N", out var inputId)
+            || inputId == Guid.Empty)
+        {
+            return null;
+        }
+
+        return inputId;
+    }
+
+    private static bool TryReadContinuationAudit(string payloadJson, out ContinuationAudit audit)
+    {
+        try
+        {
+            audit = JsonSerializer.Deserialize<ContinuationAudit>(payloadJson, JsonOptions)!;
+            return audit is not null;
+        }
+        catch (JsonException)
+        {
+            audit = null!;
+            return false;
+        }
+    }
+
+    private static bool TryValidateContinuationEventRequest(DeviceTaskEventRequest request, out string detail)
+    {
+        detail = "A Codex continuation event must contain only a valid continuation identifier and turn identity.";
+        if (request.ContinuationInputId is not Guid inputId)
+        {
+            return true;
+        }
+
+        if (inputId == Guid.Empty
+            || request.EventType is not ("codex.turn.starting" or "codex.turn.started")
+            || request.PayloadJson is not null
+            || request.ProgressSummary is not null
+            || request.ResultSummary is not null
+            || request.ResultPayloadJson is not null
+            || request.Artifacts is { Count: > 0 }
+            || request.ErrorCode is not null
+            || request.ErrorMessage is not null)
+        {
+            return false;
+        }
+
+        if (request.EventType == "codex.turn.starting")
+        {
+            return !string.IsNullOrWhiteSpace(request.CodexThreadId)
+                && request.CodexTurnId is null
+                && string.Equals(
+                    request.ClientEventId,
+                    $"{ContinuationStartClientEventPrefix}{inputId:N}",
+                    StringComparison.Ordinal);
+        }
+
+        return !string.IsNullOrWhiteSpace(request.CodexThreadId)
+            && !string.IsNullOrWhiteSpace(request.CodexTurnId);
+    }
+
+    private static bool MatchesExistingTaskEvent(DomainTaskEvent existing, DeviceTaskEventRequest request)
+    {
+        if (!string.Equals(existing.EventType, request.EventType, StringComparison.Ordinal)
+            || existing.ExecutionId != request.ExecutionId)
+        {
+            return false;
+        }
+
+        if (request.EventType == "codex.turn.started"
+            && request.ContinuationInputId is Guid inputId)
+        {
+            return TryReadContinuationAudit(existing.PayloadJson, out var audit)
+                && audit.ContinuationInputId == inputId
+                && string.Equals(audit.ThreadId, request.CodexThreadId?.Trim(), StringComparison.Ordinal)
+                && string.Equals(audit.NewTurnId, request.CodexTurnId?.Trim(), StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(audit.PreviousTurnId);
+        }
+
+        return string.Equals(existing.PayloadJson, request.PayloadJson ?? "{}", StringComparison.Ordinal);
+    }
+
     private async System.Threading.Tasks.Task ClearFailedExecutionInputAsync(
         DomainTask task,
         Guid executionId,
@@ -1377,6 +1677,12 @@ public sealed class EfDeviceStore(
     private static ApprovalScope ToDomainApprovalScope(ApprovalScopeValue? value) => value is ApprovalScopeValue scope ? (ApprovalScope)scope : throw new InvalidOperationException("Decision scope is required.");
     private static ApprovalScopeValue? ToContractScope(ApprovalScope? value) => value is ApprovalScope scope ? (ApprovalScopeValue)scope : null;
     private static ApprovalStatusValue ToContractStatus(ApprovalStatus value) => (ApprovalStatusValue)value;
+
+    private sealed record ContinuationAudit(
+        Guid ContinuationInputId,
+        string ThreadId,
+        string PreviousTurnId,
+        string? NewTurnId = null);
 }
 
 internal static class DeviceStoreResponseExtensions

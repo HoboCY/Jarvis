@@ -125,8 +125,14 @@ public sealed class TaskExecution
             throw new InvalidOperationException("An execution cannot switch to a different Codex thread.");
         }
 
+        var normalizedTurnId = turnId.Trim();
+        if (CodexTurnId is not null && !string.Equals(CodexTurnId, normalizedTurnId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         CodexThreadId = normalizedThreadId;
-        CodexTurnId = turnId.Trim();
+        CodexTurnId = normalizedTurnId;
         Version++;
         return true;
     }
@@ -148,6 +154,33 @@ public sealed class TaskExecution
         }
 
         CodexThreadId = normalizedThreadId;
+        CodexTurnStartRequestedAtMs = nowMs;
+        Version++;
+        return true;
+    }
+
+    public bool MarkCodexContinuationStarting(string threadId, string previousTurnId, long nowMs)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(previousTurnId);
+        ArgumentOutOfRangeException.ThrowIfNegative(nowMs);
+        if (Status != TaskExecutionStatus.Running)
+        {
+            throw new InvalidOperationException("A Codex continuation requires a running execution.");
+        }
+
+        var normalizedThreadId = threadId.Trim();
+        if (!string.Equals(CodexThreadId, normalizedThreadId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("A Codex continuation cannot switch to a different thread.");
+        }
+
+        if (!string.Equals(CodexTurnId, previousTurnId.Trim(), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        CodexTurnId = null;
         CodexTurnStartRequestedAtMs = nowMs;
         Version++;
         return true;
