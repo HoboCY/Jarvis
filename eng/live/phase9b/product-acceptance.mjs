@@ -20,7 +20,7 @@ const FIXTURE_NAME = "phase9b-nonce-fixture.json";
 const ROTATION_AFTER_MS = 40_000;
 const MAX_REALTIME_CONNECTIONS = 4;
 const CONTINUITY_MESSAGE = "Phase 9B restored conversation continuity check. Reply briefly without delegating any task.";
-const PRIMER_MESSAGE = "For my next message, use the native request_user_input tool to ask exactly one non-secret choice with id choice and options alpha then beta, then read only the nonce fixture in the allowed root. This message only establishes controlled read-only context: do not use tools or delegate now; wait for my next message.";
+const PRIMER_MESSAGE = "A local device task will ask me to choose alpha or beta before it reads its assigned fixture. Keep this read-only context for my next request. For this message only, acknowledge it briefly in text.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAFE_ERRORS = new Set([
   "BLOCKED_CODEX_AUTH", "BLOCKED_PROVIDER_ACCESS", "BLOCKED_PROVIDER_CONFIG",
@@ -66,6 +66,10 @@ const ID = Object.freeze({
   device: DESKTOP_AUTOMATION_TEST_IDS.deviceStatus,
   codexTask: DESKTOP_AUTOMATION_TEST_IDS.codexTaskStatus,
   userInput: DESKTOP_AUTOMATION_TEST_IDS.userInputStatus,
+  delegateToolAdvertised: DESKTOP_AUTOMATION_TEST_IDS.delegateToolAdvertised,
+  delegateTextResponseCount: DESKTOP_AUTOMATION_TEST_IDS.delegateTextResponseCount,
+  delegateToolResponseCount: DESKTOP_AUTOMATION_TEST_IDS.delegateToolResponseCount,
+  delegateSdkCallCount: DESKTOP_AUTOMATION_TEST_IDS.delegateSdkCallCount,
   delegateIpcStartCount: DESKTOP_AUTOMATION_TEST_IDS.delegateIpcStartCount,
   delegateIpcSuccessCount: DESKTOP_AUTOMATION_TEST_IDS.delegateIpcSuccessCount,
   delegateIpcErrorCount: DESKTOP_AUTOMATION_TEST_IDS.delegateIpcErrorCount,
@@ -229,9 +233,9 @@ function promptFor(path, allowedRoot, primerMessageId) {
     }
   });
   return [
-    "From this Realtime conversation, call delegate_task exactly once with this exact argument object:",
-    "delegate_task arguments: " + argumentsJson,
-    "Do not answer directly or ask the question yourself. Wait for my answer, then let this same task read only the fixture and return the requested values."
+    "From this Realtime conversation, call delegate_task exactly once. Queue the task now.",
+    "The device worker will ask for my answer after the task starts.",
+    "delegate_task arguments: " + argumentsJson
   ].join(" ");
 }
 
@@ -451,7 +455,8 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     const pending = await poll(async () => {
       checkAbort(signal);
       const [ui, facts, observation] = await Promise.all([
-        readUi(driver, [ID.tasks, ID.userInput, ID.delegateIpcStartCount, ID.delegateIpcSuccessCount,
+        readUi(driver, [ID.tasks, ID.userInput, ID.delegateToolAdvertised, ID.delegateTextResponseCount,
+          ID.delegateToolResponseCount, ID.delegateSdkCallCount, ID.delegateIpcStartCount, ID.delegateIpcSuccessCount,
           ID.delegateIpcErrorCount, ID.delegateIpcLastErrorCategory]),
         readFacts({ databasePath, conversationId, allowedRoot }),
         session.observe(conversationId)
@@ -1030,7 +1035,13 @@ async function poll(read, ready, timeoutMs, sleep, signal) {
   throw fail("TIMEOUT");
 }
 export function normalizeFixedUiValue(testId, value) {
-  if ([ID.delegateIpcStartCount, ID.delegateIpcSuccessCount, ID.delegateIpcErrorCount].includes(testId)) {
+  if (testId === ID.delegateToolAdvertised) {
+    if (value === 0 || value === "0") return 0;
+    if (value === 1 || value === "1") return 1;
+    return "unavailable";
+  }
+  if ([ID.delegateTextResponseCount, ID.delegateToolResponseCount, ID.delegateSdkCallCount,
+    ID.delegateIpcStartCount, ID.delegateIpcSuccessCount, ID.delegateIpcErrorCount].includes(testId)) {
     if (Number.isSafeInteger(value) && value >= 0 && value <= 128) return value;
     if (typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value.trim())) {
       const count = Number(value.trim());
@@ -1214,6 +1225,10 @@ function observeTaskInput(ui, facts) {
     codexThreadPresent: typeof facts.executions[0]?.CodexThreadId === "string" && facts.executions[0].CodexThreadId.length > 0,
     codexTurnPresent: typeof facts.executions[0]?.CodexTurnId === "string" && facts.executions[0].CodexTurnId.length > 0,
     eventCount: Array.isArray(facts.events) ? Math.min(facts.events.length, 128) : 0,
+    delegateToolAdvertised: normalizeFixedUiValue(ID.delegateToolAdvertised, ui[ID.delegateToolAdvertised]),
+    delegateTextResponseCount: diagnosticDelegateIpcCount(ui[ID.delegateTextResponseCount]),
+    delegateToolResponseCount: diagnosticDelegateIpcCount(ui[ID.delegateToolResponseCount]),
+    delegateSdkCallCount: diagnosticDelegateIpcCount(ui[ID.delegateSdkCallCount]),
     delegateIpcStartCount: diagnosticDelegateIpcCount(ui[ID.delegateIpcStartCount]),
     delegateIpcSuccessCount: diagnosticDelegateIpcCount(ui[ID.delegateIpcSuccessCount]),
     delegateIpcErrorCount: diagnosticDelegateIpcCount(ui[ID.delegateIpcErrorCount]),
@@ -1596,7 +1611,8 @@ class FixedDesktopPage {
     const observerIds = [ID.app, ID.realtime, ID.remoteTrackCount, ID.conversation, ID.messages, ID.tasks,
       ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus, ID.artifactCount,
       ID.artifactRestoreStatus, ID.notificationCount, ID.approvalCount, ID.device, ID.codexTask,
-      ID.userInput, ID.approvalStatus, ID.delegateIpcStartCount, ID.delegateIpcSuccessCount,
+      ID.userInput, ID.approvalStatus, ID.delegateToolAdvertised, ID.delegateTextResponseCount,
+      ID.delegateToolResponseCount, ID.delegateSdkCallCount, ID.delegateIpcStartCount, ID.delegateIpcSuccessCount,
       ID.delegateIpcErrorCount, ID.delegateIpcLastErrorCategory, ID.signalr];
     const expression = observerIds.includes(testId)
       ? "(()=>{const id=" + JSON.stringify(testId) +

@@ -379,6 +379,37 @@ function fakeWakeWordDetector(): {
   };
 }
 
+test("delegate diagnostics bind provider acknowledgments and SDK calls to the active transport", async () => {
+  const session = new FakeSession();
+  const observations: unknown[] = [];
+  const controller = new DesktopRealtimeController("conversation-observer", {
+    markConnected: async () => undefined, markEnded: async () => undefined, ingest: async () => undefined
+  }, () => undefined, undefined, () => session as unknown as RealtimeSession, undefined, undefined, undefined,
+  value => observations.push(value));
+  const response = { type: "response.done", response: {
+    status: "completed", output: [{ type: "message", content: [{ type: "output_text" }] }]
+  } };
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000081", clientSecret: "scripted",
+      model: "model", voice: "voice", instructions: "context"
+    });
+    session.transport.emit("*", { type: "session.updated", session: { tools: [{ type: "function", name: "delegate_task" }] } });
+    session.transport.emit("*", response);
+    session.transport.emit("function_call", { name: "delegate_task" });
+    session.transport.emit("*", { type: "response.done", response: {
+      status: "completed", output: [{ type: "function_call", name: "delegate_task" }]
+    } });
+    assert.deepEqual(observations.at(-1), {
+      delegateToolAdvertised: 1, delegateTextResponseCount: 1, delegateToolResponseCount: 1, delegateSdkCallCount: 1
+    });
+  } finally {
+    await controller.disconnect();
+  }
+  session.transport.emit("*", response);
+  assert.equal(observations.length, 3);
+});
+
 test("Desktop controller keeps application-owned realtime audio muted until wake and remutes after one turn", async () => {
   const fakeSession = new FakeSession();
   const { stream, track } = fakeMediaStream();

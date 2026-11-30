@@ -19,6 +19,7 @@ import {
   type DesktopRealtimeStatus,
   type DesktopRealtimeWakeState
 } from "./realtime.js";
+import type { DelegateObservation } from "./phase9b-realtime-observation.js";
 import { createBrowserWakeAcknowledgementPlayer } from "./wake-acknowledgement.js";
 import { builtInWakeWord, createSherpaWakeWordDetector } from "./wake-word.js";
 import {
@@ -682,6 +683,9 @@ export function App() {
   const [actionStates, setActionStates] = useState<Record<string, DesktopActionState>>({});
   const [actionAnnouncement, setActionAnnouncement] = useState("");
   const [backendConnectionState, setBackendConnectionState] = useState("connecting");
+  const [delegateWire, setDelegateWire] = useState<{
+    selection: ConversationSelectionSnapshot; observation: DelegateObservation;
+  }>();
   const [delegateTaskIpcState, setDelegateTaskIpcState] = useState<Phase9bDelegateTaskIpcState>({
     startCount: 0,
     successCount: 0,
@@ -1501,7 +1505,10 @@ export function App() {
           if (ownsConversation()) {
             setRemoteTrackCount(observation.remoteAudioTrackCount);
           }
-        }
+        },
+        window.jarvisPhase9b ? observation => {
+          if (ownsConversation()) setDelegateWire({ selection: conversationSelection!, observation });
+        } : undefined
       );
       statusController.current = nextController;
       nextController.setWakeAcknowledgementPlayer(createBrowserWakeAcknowledgementPlayer());
@@ -1851,6 +1858,8 @@ export function App() {
   const phase9bTaskStateValue = phase9bTaskState(tasks);
   const phase9bUserInputState = tasks.some(task => task.pendingUserInput) ? "pending" : "ready";
   const phase9bApprovalState = approvals[0]?.status ?? "ready";
+  const delegateObservation = delegateWire && conversationCoordinator.current!.owns(
+    delegateWire.selection, conversation?.id, shutdownStarted.current) ? delegateWire.observation : undefined;
   const phase9bDelegateTaskIpcState = conversation
     ? delegateTaskIpcState.conversationId === conversation.id
       && delegateTaskIpcState.bindingEpoch === conversationCoordinator.current!.capture(conversation.id).bindingEpoch
@@ -1890,6 +1899,10 @@ export function App() {
         <span data-testid="phase9b-user-input-status">{phase9bUserInputState}</span>
         <span data-testid="phase9b-approval-status">{phase9bApprovalState}</span>
         <span data-testid="phase9b-signalr-status">{backendConnectionState}</span>
+        <span data-testid="phase9b-delegate-tool-advertised">{delegateObservation?.delegateToolAdvertised ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-text-response-count">{delegateObservation?.delegateTextResponseCount ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-tool-response-count">{delegateObservation?.delegateToolResponseCount ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-sdk-call-count">{delegateObservation?.delegateSdkCallCount ?? "unavailable"}</span>
         <span data-testid="phase9b-delegate-ipc-start-count">{phase9bDelegateTaskIpcState.startCount}</span>
         <span data-testid="phase9b-delegate-ipc-success-count">{phase9bDelegateTaskIpcState.successCount}</span>
         <span data-testid="phase9b-delegate-ipc-error-count">{phase9bDelegateTaskIpcState.errorCount}</span>

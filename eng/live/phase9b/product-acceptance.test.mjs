@@ -32,7 +32,7 @@ const nonce = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const primerMessageId = "55555555-5555-4555-8555-555555555555";
 const assistantMessageId = "66666666-6666-4666-8666-666666666666";
 const realtimeSessionId = "11111111-1111-4111-8111-111111111111";
-const primerMessage = "For my next message, use the native request_user_input tool to ask exactly one non-secret choice with id choice and options alpha then beta, then read only the nonce fixture in the allowed root. This message only establishes controlled read-only context: do not use tools or delegate now; wait for my next message.";
+const primerMessage = "A local device task will ask me to choose alpha or beta before it reads its assigned fixture. Keep this read-only context for my next request. For this message only, acknowledge it briefly in text.";
 const threadId = "thread-private-01";
 const oldTurnId = "turn-private-old";
 const newTurnId = "turn-private-new";
@@ -243,6 +243,10 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
           ? ["ui-ready", "malformed", "message-enums", "message-empty", "message-malicious", "ipc-values", "ipc-malicious", "event-overflow"].includes(taskInputCase)
             ? "ready" : "pending"
           : "ready",
+        "phase9b-delegate-tool-advertised": taskInputCase === "ipc-values" ? "1" : undefined,
+        "phase9b-delegate-text-response-count": taskInputCase === "ipc-values" ? "2" : undefined,
+        "phase9b-delegate-tool-response-count": taskInputCase === "ipc-values" ? "0" : undefined,
+        "phase9b-delegate-sdk-call-count": taskInputCase === "ipc-values" ? "0" : undefined,
         "phase9b-delegate-ipc-start-count": taskInputCase === "ipc-values" ? "2"
           : taskInputCase === "ipc-malicious" ? "private-ipc-start-marker" : undefined,
         "phase9b-delegate-ipc-success-count": taskInputCase === "ipc-values" ? "0"
@@ -305,17 +309,17 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
       assert.match(value, /without a Recommended suffix/);
       assert.match(value, /Omit autoResolutionMs/);
       assert.match(value, /Wait for my explicit answer/);
-      assert.match(value, /Wait for my answer/);
+      assert.match(value, /Queue the task now/);
       assert.match(value, /read only the fixture file/);
-      assert.match(value, /Wait for my answer, then let this same task read only the fixture/);
+      assert.match(value, /The device worker will ask for my answer after the task starts/);
       assert.ok(value.includes(fixturePath));
       assert.doesNotMatch(value, /[\r\n]/);
       assert.doesNotMatch(value, /tool_choice/);
       const argumentsMarker = "delegate_task arguments: ";
       const argumentsStart = value.indexOf(argumentsMarker) + argumentsMarker.length;
-      const argumentsEnd = value.indexOf(" Do not answer directly or ask the question yourself.", argumentsStart);
-      assert.ok(argumentsStart >= argumentsMarker.length && argumentsEnd > argumentsStart);
-      assert.deepEqual(JSON.parse(value.slice(argumentsStart, argumentsEnd)), {
+      assert.ok(argumentsStart >= argumentsMarker.length);
+      assert.doesNotMatch(value.slice(0, argumentsStart), /wait for my answer/i);
+      assert.deepEqual(JSON.parse(value.slice(argumentsStart)), {
         goal: "Before any other action, use the native request_user_input tool to ask exactly one question with id choice, "
           + "isSecret false, and exactly the options alpha followed by beta. Use those exact labels without a Recommended suffix. "
           + "Omit autoResolutionMs because an explicit answer is required. Wait for my explicit answer. After the answer, read only the fixture file at "
@@ -909,6 +913,10 @@ test("task-input timeout reports only bounded last UI and database state", async
       codexThreadPresent: false,
       codexTurnPresent: false,
       eventCount: 0,
+      delegateToolAdvertised: "unavailable",
+      delegateTextResponseCount: "unavailable",
+      delegateToolResponseCount: "unavailable",
+      delegateSdkCallCount: "unavailable",
       delegateIpcStartCount: "unavailable",
       delegateIpcSuccessCount: "unavailable",
       delegateIpcErrorCount: "unavailable",
@@ -936,6 +944,10 @@ test("task-input timeout reports only bounded last UI and database state", async
       codexThreadPresent: true,
       codexTurnPresent: true,
       eventCount: 2,
+      delegateToolAdvertised: "unavailable",
+      delegateTextResponseCount: "unavailable",
+      delegateToolResponseCount: "unavailable",
+      delegateSdkCallCount: "unavailable",
       delegateIpcStartCount: "unavailable",
       delegateIpcSuccessCount: "unavailable",
       delegateIpcErrorCount: "unavailable",
@@ -973,6 +985,10 @@ test("task-input timeout reports only bounded last UI and database state", async
       codexThreadPresent: true,
       codexTurnPresent: true,
       eventCount: 2,
+      delegateToolAdvertised: "unavailable",
+      delegateTextResponseCount: "unavailable",
+      delegateToolResponseCount: "unavailable",
+      delegateSdkCallCount: "unavailable",
       delegateIpcStartCount: "unavailable",
       delegateIpcSuccessCount: "unavailable",
       delegateIpcErrorCount: "unavailable",
@@ -1010,6 +1026,10 @@ test("task-input timeout reports only bounded last UI and database state", async
       delegateIpcErrorCount: 128,
       delegateIpcLastErrorCategory: "forbidden"
     });
+    assert.equal(ipcValues.result.taskInputObservation.delegateToolAdvertised, 1);
+    assert.equal(ipcValues.result.taskInputObservation.delegateTextResponseCount, 2);
+    assert.equal(ipcValues.result.taskInputObservation.delegateToolResponseCount, 0);
+    assert.equal(ipcValues.result.taskInputObservation.delegateSdkCallCount, 0);
     const ipcMalicious = await runCase("ipc-malicious");
     assert.deepEqual({
       delegateIpcStartCount: ipcMalicious.result.taskInputObservation.delegateIpcStartCount,
