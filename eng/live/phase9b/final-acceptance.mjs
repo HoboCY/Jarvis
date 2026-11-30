@@ -4,7 +4,7 @@ import { lstat, readFile, readlink, readdir, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hasConfirmedAttachmentRead, taskAttachmentReference } from "./product-acceptance.mjs";
+import { hasConfirmedAttachmentRead, taskAttachmentReference, unreadNotificationCount } from "./product-acceptance.mjs";
 import { createInteractiveSession } from "./interactive.mjs";
 import { ProcessSupervisor } from "./process-supervisor.mjs";
 import { allocateLoopbackPort } from "./isolation.mjs";
@@ -759,7 +759,7 @@ export async function runFinalScenarioFlow({
 
   await runStage("delegated-responses", async () => {
     const known = await beforeTaskIds();
-    const priorNotificationCount = (await getFacts()).notifications.length;
+    const priorNotificationCount = unreadNotificationCount((await getFacts()).notifications);
     if (await page.pauseSignalR?.() !== "paused" || await page.getSignalRState?.() !== "paused") {
       throw safeError("UI_OPERATION_UNAVAILABLE");
     }
@@ -969,7 +969,7 @@ export async function runFinalScenarioFlow({
         && facts.conversationCount === 1 && sameSet(expectedTaskIds, facts.tasks.map((task) => task.Id))
         && sameSet(expectedNotificationIds, facts.notifications.map((item) => item.Id))
         && ui[id.taskCount] === facts.tasks.length - terminalCount && ui[id.terminalTaskCount] === terminalCount
-        && ui[id.notificationCount] === facts.notifications.length
+        && ui[id.notificationCount] === unreadNotificationCount(facts.notifications)
         && ui[id.artifactRestoreStatus] === "complete"
         && ui[id.artifactCount] === expectedArtifactCount ? { ui, facts } : null;
     }, Boolean, 120_000);

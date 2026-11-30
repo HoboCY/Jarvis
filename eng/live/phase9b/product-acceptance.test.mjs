@@ -265,7 +265,8 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
         "phase9b-terminal-task-status": current.answered ? "succeeded" : "",
         "phase9b-artifact-count": "0",
         "phase9b-artifact-restore-status": current.answered ? "complete" : "unavailable",
-        "phase9b-notification-count": current.answered && !current.paused ? "1" : "0"
+        "phase9b-notification-count": current.sent ? "1" : "0",
+        "phase9b-completed-notification-count": current.answered && !current.paused ? "1" : "0"
       };
       return normalizeFixedUiValue(id, map[id]);
     },
@@ -446,7 +447,10 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
         current.sessions.push({ Id: "33333333-3333-4333-8333-333333333333", ConversationId: conversationId, Status: 1, StartedAtMs: 40_001, EndedAtMs: null });
       }
       const notifications = current.answered
-        ? [{ Id: "44444444-4444-4444-8444-444444444444", TaskId: taskId, Type: "TaskCompleted", Status: 0 }]
+        ? [
+            { Id: "44444444-4444-4444-8444-444444444444", TaskId: taskId, Type: "task.completed", Status: 1 },
+            { Id: "55555555-5555-4555-8555-555555555555", TaskId: taskId, Type: "task.needsUserInput", Status: 3 }
+          ]
         : [];
       if (current.sent && !current.answered) {
         if (taskInputCase === "db-absent") {

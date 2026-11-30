@@ -1893,6 +1893,7 @@ export function App() {
         <span data-testid="phase9b-artifact-count">{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
         <span data-testid="phase9b-artifact-restore-status">{artifactRestoreStatus}</span>
         <span data-testid="phase9b-notification-count">{boundedPhase9bCount(notifications.length)}</span>
+        <span data-testid="phase9b-completed-notification-count">{boundedPhase9bCount(notifications.filter(item => item.type === "task.completed").length)}</span>
         <span data-testid="phase9b-approval-count">{boundedPhase9bCount(approvals.length)}</span>
         <span data-testid="phase9b-device-status">{phase9bDeviceState(device)}</span>
         <span data-testid="phase9b-codex-task-status">{phase9bTaskStateValue}</span>

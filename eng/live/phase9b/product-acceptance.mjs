@@ -81,6 +81,7 @@ const ID = Object.freeze({
   artifactCount: DESKTOP_AUTOMATION_TEST_IDS.artifactCount,
   artifactRestoreStatus: DESKTOP_AUTOMATION_TEST_IDS.artifactRestoreStatus,
   notificationCount: DESKTOP_AUTOMATION_TEST_IDS.notificationCount,
+  completedNotificationCount: DESKTOP_AUTOMATION_TEST_IDS.completedNotificationCount,
   approvalCount: DESKTOP_AUTOMATION_TEST_IDS.approvalCount,
   approvalStatus: DESKTOP_AUTOMATION_TEST_IDS.approvalStatus,
   artifactSha256: DESKTOP_AUTOMATION_TEST_IDS.artifactSha256
@@ -520,14 +521,12 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
         || recovered.observation.device?.registered !== true
         || recovered.observation.device?.online !== 1) throw fail("TASK_ORIGIN_INVALID");
 
-    let offlineNotificationCount = 0;
     if (gapsMode) {
       if (await page.pauseSignalR() !== "paused" || await page.getSignalRState() !== "paused") {
         throw fail("UI_OPERATION_UNAVAILABLE");
       }
-      const pausedUi = await poll(async () => await readUi(driver, [ID.signalr, ID.notificationCount]),
-        (ui) => ui[ID.signalr] === "disconnected", 15_000, sleep, signal);
-      offlineNotificationCount = pausedUi[ID.notificationCount];
+      await poll(async () => await readUi(driver, [ID.signalr, ID.completedNotificationCount]),
+        (ui) => ui[ID.signalr] === "disconnected" && ui[ID.completedNotificationCount] === 0, 15_000, sleep, signal);
       outputBooleans.signalrPaused = true;
     }
 
@@ -625,7 +624,7 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
         expectedExecutable: options.desktopExecutablePath,
         terminateDesktop: dependencies.terminateDesktop ?? terminateOwnedDesktopNormally,
         completedFacts: completed.facts, conversationId, identity, allowedRoot, databasePath,
-        salt, notificationCountBefore: offlineNotificationCount, outputCounts, outputBooleans,
+        salt, outputCounts, outputBooleans,
         outputIds, outputHashes, initialSessionId: conversationStartFacts.sessions[0].Id
       });
       if (!outputBooleans.signalrPaused || !outputBooleans.oldSessionRotated
@@ -705,6 +704,9 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
   };
 }
 
+export function unreadNotificationCount(notifications) {
+  return notifications.filter((row) => row.Status === 0 || row.Status === 1).length;
+}
 function showsOnlyCompletedTask(ui, taskId) {
   return ui[ID.tasks] === 0 && ui[ID.terminalTaskCount] === 1
     && sameGuid(ui[ID.terminalTaskId], taskId) && ui[ID.terminalTaskStatus] === "succeeded";
@@ -712,7 +714,7 @@ function showsOnlyCompletedTask(ui, taskId) {
 async function proveTargetedGaps({
   session, page, setPage, setFailureStage, observeRealtimeState, port, connect, dependencies, readFacts, sleep, signal, getOwnedDesktop,
   expectedRendererUrl, expectedExecutable, terminateDesktop, completedFacts, conversationId, identity, allowedRoot,
-  databasePath, salt, notificationCountBefore, outputCounts, outputBooleans, outputIds, outputHashes,
+  databasePath, salt, outputCounts, outputBooleans, outputIds, outputHashes,
   initialSessionId
 }) {
   setFailureStage("signalr-catch-up");
@@ -723,7 +725,11 @@ async function proveTargetedGaps({
   }
   const notificationIds = new Set(notifications.map((row) => row.Id.toLowerCase()));
   if (notificationIds.size !== notifications.length) throw fail("UNEXPECTED_DUPLICATE");
-  outputCounts.notificationCount = notifications.length;
+  const unreadCount = unreadNotificationCount(notifications);
+  if (notifications.filter((row) => row.Type === "task.completed" && (row.Status === 0 || row.Status === 1)).length !== 1) {
+    throw fail("TASK_ORIGIN_INVALID");
+  }
+  outputCounts.notificationCount = unreadCount;
 
   const resumeStatus = await page.resumeSignalR();
   if (resumeStatus !== "connected" || await page.getSignalRState() !== "connected") {
@@ -731,11 +737,11 @@ async function proveTargetedGaps({
   }
   const caughtUp = await poll(async () => await readUi(createDesktopAutomationDriver({ page }), [
     ID.app, ID.signalr, ID.realtime, ID.conversation, ID.tasks, ID.terminalTaskCount,
-    ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.artifactCount, ID.artifactRestoreStatus
+    ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.completedNotificationCount, ID.artifactCount, ID.artifactRestoreStatus
   ], observeRealtimeState, true), (ui) => ui[ID.app] === "ready" && ui[ID.signalr] === "connected"
     && ui[ID.realtime] === "connected" && sameGuid(ui[ID.conversation], conversationId)
     && showsOnlyCompletedTask(ui, identity.taskId)
-    && ui[ID.notificationCount] > notificationCountBefore
+    && ui[ID.notificationCount] === unreadCount && ui[ID.completedNotificationCount] === 1
     && ui[ID.artifactRestoreStatus] === "complete", 120_000, sleep, signal);
   const refreshedFacts = await readFacts({ databasePath, conversationId, allowedRoot });
   if (!factSnapshot(refreshedFacts) || refreshedFacts.conversationCount !== 1) throw fail("TASK_ORIGIN_INVALID");
@@ -804,7 +810,7 @@ async function proveTargetedGaps({
     checkAbort(signal);
     const [ui, facts, observation] = await Promise.all([
       readUi(restoreDriver, [ID.app, ID.signalr, ID.realtime, ID.conversation, ID.messages, ID.tasks,
-        ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount,
+        ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.completedNotificationCount,
         ID.artifactCount, ID.artifactRestoreStatus], observeRealtimeState, true),
       readFacts({ databasePath, conversationId, allowedRoot}),
       session.observe(conversationId)
@@ -814,7 +820,8 @@ async function proveTargetedGaps({
     return ui[ID.app] === "ready" && ui[ID.signalr] === "connected"
       && ui[ID.realtime] === "connected" && sameGuid(ui[ID.conversation], conversationId)
       && showsOnlyCompletedTask(ui, identity.taskId)
-      && ui[ID.notificationCount] >= notifications.length && ui[ID.artifactRestoreStatus] === "complete"
+      && ui[ID.notificationCount] === unreadCount && ui[ID.completedNotificationCount] === 1
+      && ui[ID.artifactRestoreStatus] === "complete"
       && factSnapshot(facts) && facts.conversationCount === 1 && facts.tasks.length === 1
       && facts.executions.length === 1 && facts.inputs.length === 1
       && facts.notifications.length === notifications.length
@@ -1065,7 +1072,7 @@ export function normalizeFixedUiValue(testId, value) {
     if (typeof value !== "string" || value.length === 0) return "unavailable";
     return DELEGATE_IPC_ERROR_CATEGORIES.has(value) ? value : "unknown";
   }
-  if ([ID.messages, ID.tasks, ID.terminalTaskCount, ID.artifactCount, ID.notificationCount,
+  if ([ID.messages, ID.tasks, ID.terminalTaskCount, ID.artifactCount, ID.notificationCount, ID.completedNotificationCount,
     ID.remoteTrackCount, ID.approvalCount].includes(testId)) {
     if (typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value.trim())) {
       const count = Number(value.trim());
@@ -1635,7 +1642,7 @@ class FixedDesktopPage {
     if (!Object.values(ID).includes(testId)) throw fail("UI_OPERATION_UNAVAILABLE");
     const observerIds = [ID.app, ID.realtime, ID.remoteTrackCount, ID.conversation, ID.messages, ID.tasks,
       ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus, ID.artifactCount,
-      ID.artifactRestoreStatus, ID.notificationCount, ID.approvalCount, ID.device, ID.codexTask,
+      ID.artifactRestoreStatus, ID.notificationCount, ID.completedNotificationCount, ID.approvalCount, ID.device, ID.codexTask,
       ID.userInput, ID.approvalStatus, ID.delegateToolAdvertised, ID.delegateTextResponseCount,
       ID.delegateToolResponseCount, ID.delegateSdkCallCount, ID.delegateIpcStartCount, ID.delegateIpcSuccessCount,
       ID.delegateIpcErrorCount, ID.delegateIpcLastErrorCategory, ID.signalr];
