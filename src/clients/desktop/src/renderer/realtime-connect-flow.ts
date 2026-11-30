@@ -59,22 +59,25 @@ export class RealtimeConnectGate {
   }
 }
 
-/**
- * Startup voice connection is a one-shot attempt. Manual retries continue to
- * use RealtimeConnectGate directly after this attempt has settled.
- */
+/** Startup setup is one-shot; the connection still uses the shared connect gate. */
 export class RealtimeAutoConnectGate {
   private attempted = false;
-
-  public constructor(private readonly connectGate: RealtimeConnectGate) {}
+  private inFlight: Promise<void> | undefined;
 
   public run(connect: () => Promise<void>): Promise<void> | undefined {
     if (this.attempted) {
-      return this.connectGate.isRunning ? this.connectGate.run(connect) : undefined;
+      return this.inFlight;
     }
 
     this.attempted = true;
-    return this.connectGate.run(connect);
+    const attempt = Promise.resolve().then(connect);
+    const tracked = attempt.finally(() => {
+      if (this.inFlight === tracked) {
+        this.inFlight = undefined;
+      }
+    });
+    this.inFlight = tracked;
+    return tracked;
   }
 }
 

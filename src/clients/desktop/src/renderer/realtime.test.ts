@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { NormalizedRealtimeEvent, RealtimeSession } from "@jarvis/realtime-agent";
 import { ensureConversation } from "./conversation-flow.js";
+import { DesktopActionRunner } from "./control-panel.js";
 import {
   canSendRealtimeText,
   RealtimeAutoConnectGate,
@@ -82,7 +83,7 @@ test("Realtime connect gate freezes new work and lets shutdown await its owned c
 
 test("startup voice connection runs once and leaves manual retry available after failure", async () => {
   const connectGate = new RealtimeConnectGate();
-  const startupGate = new RealtimeAutoConnectGate(connectGate);
+  const startupGate = new RealtimeAutoConnectGate();
   let attempts = 0;
   let failStartup = true;
   const connect = async (): Promise<void> => {
@@ -107,6 +108,42 @@ test("startup voice connection runs once and leaves manual retry available after
   failStartup = false;
   await connectGate.run(connect);
   assert.equal(attempts, 2);
+});
+
+test("manual connect during startup restore settles through one shared attempt", async () => {
+  const connectGate = new RealtimeConnectGate();
+  const startupGate = new RealtimeAutoConnectGate();
+  const actionRunner = new DesktopActionRunner();
+  let finishRestore!: (restored: boolean) => void;
+  const restoration = new Promise<boolean>(resolve => { finishRestore = resolve; });
+  let connectCalls = 0;
+  const connect = async (): Promise<void> => { connectCalls++; };
+  const startup = startupGate.run(async () => {
+    if (!await restoration) {
+      return;
+    }
+    await actionRunner.run("realtime-connect", () => connectGate.run(connect));
+  });
+
+  assert.ok(startup);
+  await Promise.resolve();
+  const manual = actionRunner.run("realtime-connect", () => connectGate.run(connect));
+  finishRestore(true);
+
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const pendingTimeout = new Promise<false>(resolve => {
+    timeout = setTimeout(() => resolve(false), 100);
+  });
+  const settled = await Promise.race([
+    Promise.all([startup, manual]).then(() => true, () => false),
+    pendingTimeout
+  ]);
+  if (timeout) {
+    clearTimeout(timeout);
+  }
+
+  assert.equal(settled, true, "startup restore and manual connect must not deadlock");
+  assert.equal(connectCalls, 1);
 });
 
 test("typed Realtime input is accepted only by one fully connected session", () => {

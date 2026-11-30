@@ -205,7 +205,26 @@ public sealed class OpenAiRealtimeClientSecretProvider(
                 requiredCapabilities = new { type = "array", items = new { type = "string" } },
                 preferredDeviceId = new { type = new[] { "string", "null" }, format = "uuid" },
                 sourceMessageIds = new { type = "array", items = new { type = "string", format = "uuid" } },
-                attachmentRefs = new { type = "array", items = new { type = "string" } }
+                attachmentRefs = new { type = "array", items = new { type = "string" } },
+                capabilityEnvelope = new
+                {
+                    type = new[] { "object", "null" },
+                    properties = new
+                    {
+                        readFiles = new { type = "boolean" },
+                        writeFiles = new { type = "boolean" },
+                        runCommands = new { type = "boolean" },
+                        network = new { type = "boolean" },
+                        allowedRoots = new
+                        {
+                            type = "array",
+                            items = new { type = "string", minLength = 1, maxLength = 4_000 },
+                            maxItems = 20
+                        }
+                    },
+                    required = new[] { "readFiles", "writeFiles", "runCommands", "network", "allowedRoots" },
+                    additionalProperties = false
+                }
             },
             required = new[]
             {
@@ -214,7 +233,8 @@ public sealed class OpenAiRealtimeClientSecretProvider(
                 "requiredCapabilities",
                 "preferredDeviceId",
                 "sourceMessageIds",
-                "attachmentRefs"
+                "attachmentRefs",
+                "capabilityEnvelope"
             },
             additionalProperties = false
         };
