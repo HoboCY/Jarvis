@@ -3,9 +3,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const root = resolve(new URL("../..", import.meta.url).pathname);
-const schemaRoot = resolve(root, "artifacts/codex-schema/0.146.0");
+const schemaRoot = resolve(root, "artifacts/codex-schema/0.154.0");
 const versions = JSON.parse(await readFile(resolve(root, "eng/versions.json"), "utf8"));
-if (versions.codex?.version !== "0.146.0") {
+if (versions.codex?.version !== "0.154.0") {
   throw new Error("eng/versions.json and the checked-in Codex schema version do not match.");
 }
 
@@ -153,6 +153,26 @@ for (const method of [
   assert(variant, `ServerRequest is missing ${method}.`);
   assert.deepEqual(variant.required, ["id", "method", "params"], `${method} request shape changed.`);
 }
+
+const userInputRequest = serverRequestMethods.get("item/tool/requestUserInput");
+assert(userInputRequest, "ServerRequest is missing item/tool/requestUserInput.");
+assert.deepEqual(
+  userInputRequest.required,
+  ["id", "method", "params"],
+  "item/tool/requestUserInput request shape changed."
+);
+assert.equal(
+  userInputRequest.properties.params?.$ref,
+  "#/definitions/ToolRequestUserInputParams",
+  "item/tool/requestUserInput must reference ToolRequestUserInputParams."
+);
+const userInputParams = serverRequest.definitions?.ToolRequestUserInputParams;
+assert.deepEqual(
+  userInputParams?.required,
+  ["isBlocking", "itemId", "questions", "threadId", "turnId"],
+  "ToolRequestUserInputParams required fields changed."
+);
+assert.equal(userInputParams?.properties?.isBlocking?.type, "boolean", "isBlocking must be a boolean.");
 
 for (const [file, definition] of [
   ["CommandExecutionRequestApprovalResponse.json", "CommandExecutionApprovalDecision"],

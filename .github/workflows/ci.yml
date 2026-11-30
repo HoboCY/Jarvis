@@ -122,7 +122,7 @@ jobs:
       - name: Reject OpenAPI generated drift
         run: git diff --exit-code -- artifacts/openapi/openapi.json packages/contracts-ts/src/generated/openapi.ts
 
-      - name: Verify Codex 0.146.0 schema contract
+      - name: Verify Codex 0.154.0 schema contract
         run: pnpm check:codex-schema
 
       - name: Verify Codex schema canonical JSON
