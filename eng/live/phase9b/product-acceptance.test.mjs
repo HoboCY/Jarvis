@@ -150,7 +150,7 @@ function makeFacts({ complete = false, duplicate = false } = {}) {
 
 let current;
 
-function fakeDependencies(env, { duplicate = false, prepareError = null, delayDeviceReady = false, gapsMode = false, terminalFailure = false, initialConversationCount, initialMessageCount = 0, preexistingTask = false, preexistingUiTask = false, prematureTask = false, wrongSourceMessage = false, taskCompletionErrorCode, stalledRealtime = false, realtimeSequence, taskInputCase = null, fixtureCase = null } = {}) {
+function fakeDependencies(env, { duplicate = false, prepareError = null, delayDeviceReady = false, delayRestoredFeed = false, gapsMode = false, terminalFailure = false, initialConversationCount, initialMessageCount = 0, preexistingTask = false, preexistingUiTask = false, prematureTask = false, wrongSourceMessage = false, taskCompletionErrorCode, stalledRealtime = false, realtimeSequence, taskInputCase = null, fixtureCase = null } = {}) {
   current = {
     sent: false, primerSent: false, prematureTask: false, wrongSourceMessage, taskCompletionErrorCode, answered: false, restartCount: 0, finishCount: 0, closeCount: 0, deviceReadyReads: 0,
     paused: false, sessions: [], messageCount: 0, maxSequence: 0, desktopChildren: [], desktopQuitCount: 0,
@@ -229,6 +229,13 @@ function fakeDependencies(env, { duplicate = false, prepareError = null, delayDe
   };
   const page = {
     async readTestId(id) {
+      if (delayRestoredFeed && current.desktopRestartCount > 0 && !current.restoreFeedReady) {
+        if (id === "phase9b-conversation-id" || id === "phase9b-terminal-task-id") return "";
+        if (id === "phase9b-terminal-task-count") {
+          current.restoreFeedReady = true;
+          return 0;
+        }
+      }
       if (id === "phase9b-realtime-status") {
         const index = current.realtimeReadCount++;
         const value = Array.isArray(realtimeSequence)
@@ -694,7 +701,7 @@ test("task-completion fixture failures expose only fixed checks and preserve oth
 
 test("targeted gaps mode proves bounded restart, SignalR catch-up, normal quit, and same-profile restore with fake boundaries", async () => {
   const env = liveEnv();
-  const dependencies = fakeDependencies(env, { gapsMode: true });
+  const dependencies = fakeDependencies(env, { gapsMode: true, delayRestoredFeed: true });
   const controller = new AbortController();
   const result = await runTargetedGaps({
     argv: ["--run-targeted-gaps"], env, signal: controller.signal, dependencies
@@ -720,6 +727,7 @@ test("targeted gaps mode proves bounded restart, SignalR catch-up, normal quit, 
   assert.equal(dependencies.current.restartCount, 1);
   assert.equal(dependencies.current.desktopRestartCount, 1);
   assert.equal(dependencies.current.desktopQuitCount, 2);
+  assert.equal(dependencies.current.restoreFeedReady, true);
   assert.equal(dependencies.current.continuitySent, true);
   assert.equal(dependencies.current.connectCount, 2);
   assert.equal(dependencies.current.connectCalls.length, 2);

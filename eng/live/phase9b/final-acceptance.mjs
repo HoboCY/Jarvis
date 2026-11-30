@@ -959,6 +959,8 @@ export async function runFinalScenarioFlow({
     if (desktopRestart?.status !== "RESTARTED" || desktopRestart.service !== "desktop") throw safeError("PROCESS_ERROR");
     await pageReady();
     let restored = await poll(async () => {
+      const ready = await readUi([id.appStatus, id.terminalTaskCount]);
+      if (ready[id.appStatus] !== "ready" || ready[id.terminalTaskCount] < 1) return null;
       const [ui, facts] = await Promise.all([
         readUi([id.appStatus, id.conversationId, id.taskCount, id.terminalTaskCount, id.notificationCount, id.artifactCount,
           id.artifactRestoreStatus, id.realtimeStatus, id.signalrStatus]), getFacts()

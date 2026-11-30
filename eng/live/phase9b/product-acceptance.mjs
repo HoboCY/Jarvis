@@ -537,7 +537,8 @@ async function runTargetedController({ argv = process.argv.slice(2), env = proce
     const completed = await poll(async () => {
       checkAbort(signal);
       const [ui, facts, observation] = await Promise.all([
-        readUi(driver, gapsMode ? [ID.signalr] : [ID.tasks, ID.messages, ID.userInput, ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus]),
+        gapsMode ? readUi(driver, [ID.signalr]) : readTerminalUi(driver, [ID.tasks, ID.messages, ID.userInput,
+          ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus]),
         readFacts({ databasePath, conversationId, allowedRoot }),
         session.observe(conversationId)
       ]);
@@ -735,7 +736,7 @@ async function proveTargetedGaps({
   if (resumeStatus !== "connected" || await page.getSignalRState() !== "connected") {
     throw fail("UI_OPERATION_UNAVAILABLE");
   }
-  const caughtUp = await poll(async () => await readUi(createDesktopAutomationDriver({ page }), [
+  const caughtUp = await poll(async () => await readTerminalUi(createDesktopAutomationDriver({ page }), [
     ID.app, ID.signalr, ID.realtime, ID.conversation, ID.tasks, ID.terminalTaskCount,
     ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.completedNotificationCount, ID.artifactCount, ID.artifactRestoreStatus
   ], observeRealtimeState, true), (ui) => ui[ID.app] === "ready" && ui[ID.signalr] === "connected"
@@ -809,7 +810,7 @@ async function proveTargetedGaps({
   const restored = await poll(async () => {
     checkAbort(signal);
     const [ui, facts, observation] = await Promise.all([
-      readUi(restoreDriver, [ID.app, ID.signalr, ID.realtime, ID.conversation, ID.messages, ID.tasks,
+      readTerminalUi(restoreDriver, [ID.app, ID.signalr, ID.realtime, ID.conversation, ID.messages, ID.tasks,
         ID.terminalTaskCount, ID.terminalTaskId, ID.terminalTaskStatus, ID.notificationCount, ID.completedNotificationCount,
         ID.artifactCount, ID.artifactRestoreStatus], observeRealtimeState, true),
       readFacts({ databasePath, conversationId, allowedRoot}),
@@ -1028,6 +1029,13 @@ export function selectPrimerMessage(normalizedMessages, baselineSequence, sessio
   if (!UUID.test(candidate.Id ?? "")) throw fail("TASK_ORIGIN_INVALID", "primer-id-invalid");
   if (!sameGuid(candidate.RealtimeSessionId, sessionId)) throw fail("REALTIME_UNAVAILABLE");
   return candidate.Status === 2 ? candidate : null;
+}
+async function readTerminalUi(driver, ids, observeRealtimeState, failOnRealtimeError = false) {
+  const readinessIds = [ID.app, ID.terminalTaskCount];
+  if (ids.includes(ID.realtime)) readinessIds.push(ID.realtime);
+  const ready = await readUi(driver, readinessIds, observeRealtimeState, failOnRealtimeError);
+  if (ready[ID.app] !== "ready" || ready[ID.terminalTaskCount] < 1) return {};
+  return { ...ready, ...await readUi(driver, ids.filter((id) => !readinessIds.includes(id))) };
 }
 async function readUi(driver, ids, observeRealtimeState, failOnRealtimeError = false) {
   const result = await driver.run({ action: "read-state", testIds: ids });
