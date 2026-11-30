@@ -1,8 +1,75 @@
 # Phase 9B Result
 
-## Phase 9B-R 当前检查点 — 2026-09-12
+## 2026-11-30 交付状态
 
-本节为最新进度；下方 2026-09-10 记录及原 live 结果保留为历史，不转移到本次候选。
+PR #8 已于 9 月 28 日合入 `main`，合并提交为 `61ec3ef`。Codex 0.154.0、任务续跑和桌面验收改动通过同一分支的新草稿 PR 交付。[PR #8](https://github.com/HoboCY/Jarvis/pull/8)
+
+最近一次真实桌面验收在等待任务输入时超时。单次写入批准（H）、冷启动恢复（J）和完整 A–J 仍待在后续候选提交上验证。下文保留各次验收的运行编号和结果。
+
+## 2026-09-27 验收记录（Codex 0.154.0）
+
+- Codex `0.154.0` 保持 pinned；既有 targeted auth 保留，未新登录或清理，安全状态 `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`。9 月 27 日记录时，PR #8 仍为草稿。
+- Harness 已实现真实 UI primer source message，并让受控 fixture 显式引用它；source exact guard 保留。它只覆盖受控路径，不证明自然单 turn source 自动关联。Run `c8f39b90-c1d0-4786-8c7c-9995fb4f0ad1`：`SCENARIO_FAILED` / `task-completion`，restart 1；Run `8e924223-53cd-41d1-b7ff-c07712089067`：`TASK_ORIGIN_INVALID` / `task-input`，restart 0。后者没有诊断，根因未归属。
+- 此前包 Run `e323c495-b418-4143-83f2-1b856cbd1092`：`FAIL` / `FIXTURE_INVALID` / `task-completion`；task/execution 为 `succeeded`，input 为 `answered`，error 为 `absent`，starting/started 各 2、completed 1、failed 0；restart 1、`signalrPaused=true`、`cleanup=true`、`normalQuitCompleted=false`。starting/started 是对应事件计数，没有 continuation 细分；不能把 2 解释为重复，也不能单独据此确认只有一次 continuation。报 `FIXTURE_INVALID` 前，`validateCompleted` 已通过 same Task/Execution/Thread、显式答案、按 `ContinuationInputId` 筛选的恰好一对 continuation audit，以及 alpha 持久化回答校验；失败发生在后续 `fixtureValue`/`result.includes` 检查。具体 fixture/result 分支仍待安全诊断定位，后续 gaps 未运行。受限证据按本段运行编号索引。
+- 最新 Run `f3f5d1cb-378b-4f3a-b849-3331046a0efb` 为 `FAIL` / `TIMEOUT` / `task-input`：Realtime `connected`；UI/DB task、execution、input、approval 均为 0，IPC start/success/error 均为 0；messageCount 4，最后消息为 `assistant` / `text` / `completed`；restart 0、`cleanup=true`。该次未触发 fixture 分类；IPC 计数为 0 不能归因 Provider 未发 tool。
+- 离线产品诊断新增 completion 8 字段及 origin 8 值枚举；worker tests 38/38、独立 test 命令 exit 0（count parser 失败，未记录独立数量）、lint、diff、scoped secret scan（0 findings）通过，独立 review PASS。DeviceNode continuation guard 新增严格 `deprecationNotice` schema：`summary` 必须为 string，`details` 可缺省、string 或 null，额外字段拒绝；notice 正文不持久化，unknown/request/sequence fences 保持。Focused 9/9、独立 full DeviceNode exit 0（未记录数量）、Release build、format 和 publish exit 0。
+- 当前 service API 包 51,028,512 bytes / SHA-256 `6cc691e8afb887fce70452ec805358687604f0a490b62f861993d844960a5087`，DeviceNode 包 50,929,632 bytes / SHA-256 `5fc48bd1f390a0b941c8897fcf4ebd13c8ff65bbdd9c7bc3e464feff4dfee607`，manifest binding 通过（未记录 manifest hash）。既有 Desktop 包保持 139,911,930 bytes / SHA-256 `ba0d8b9b88dd4d6e22a613c40a4bc2eb003ab136709125f10da2827665130e0e`。
+- Native pending interaction 仍为 `BLOCKED_CODEX_PROTOCOL_LIMITATION` / `CODEX_PENDING_INTERACTION_NOT_RESUMABLE`。H/J `UNVERIFIED`；24 项 dummy-environment native checks 不构成产品三变量 H 验收。`normalQuitCompleted=false`，且 normal quit、rotation、SignalR catch-up、Conversation restore 和完整 A–J 尚未验收。此次只更新文档并检查差异，没有新 live/provider/auth 操作或提交推送。受限只读 `dynamicTools` 实验接口方案待用户决定；当前未实施、未放宽 gates、未重复 live。
+
+## Previous checkpoint — 2026-09-27 (pinned Codex 0.146.0 historical)
+
+当前工作仍在原分支，HEAD 为 `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5`；PR #8 为 Draft/Open/unmerged。本轮未提交或推送，未创建新 PR、未合并、未进入 Phase 9C。
+
+离线门禁结果：.NET 383/383；当前 Desktop headless 298/298，无跳过，typecheck 与 lint 通过；product/interactive/evidence/live 合同 82/82。前端启动修复曾由有界超时回归先失败、再通过，独立审查无发现；产品辅助改动 31 项测试通过，覆盖任务范围内数据库读取、多任务元数据和隐藏观测 UI 标量，没有新增产品 API 或 schema。包含该前端修复的新 macOS ARM64 ZIP 已通过安装、启动、持久化重启和全部打包门禁；9 个不可变文件摘要匹配。公开产物 `Jarvis-darwin-arm64-0.1.0.zip` 的 SHA-256 为 `05f9bdb7295f951eadcf7896c9f57e054e1aa7d78470405f729de8dba5634d36`；manifest mode 为 600，包为 unsigned-test。
+
+前六次 targeted 尝试失败并完成所属运行目录清理。第七次使用新包和保留认证，结果为 `FAIL` / `LIVE_PARTIAL` / `TIMEOUT`；安全证据为 `product-targeted-gaps-f4e2f95c-4965-4fe6-8295-43c9f1ce66b6.json`：`failureStage=task-input`、Realtime 状态为 `connected`、Device Node 重启数为 0、`cleaned=true`、`normalQuitCompleted=false`；实际观察到 1 个 conversation 和 1 个 Realtime connection，其余自动化计数是配置默认值，不代表实际调用或使用量。Realtime 启动修复后已通过。120 秒等待的验收条件要求同一次轮询中数据库任务数为 1 且 UI 输入为 pending；两者从未同时出现，因此待答输入验收条件未满足。有限排查已结束，只确认此验收谓词未满足；清理已删除数据库，底层 runtime task/input 原因仍未知。这不证明 Provider 没有发出任何输入。Node 重启、继续执行、轮换、正常退出、SignalR 和冷启动恢复仍未由本次 targeted 验证。本次不再盲目重试 live；后续诊断限于最后的元数据计数和固定状态，不读取原始数据。
+
+当前认证已保留，无需为 targeted 重复登录；我们未读取或直接显示认证内容，仅检查官方认证状态。可信启动器将授权所需的 AzureOpenAI 和 DeepSeek 字段读入可信内存使用；字段值未被输出、摘要、哈希、记录到日志、复制或提交。安全状态为 `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`。Codex `0.146.0` 的隔离检查检测到允许目录以外的写入。检查以 `OBSERVED_STOP` 停止，仅影响测试夹具。测试资源已清理，H/J 当时仍为 BLOCKED。后续 symlink、`.env` 和 network 检查仍未验证。认证与 Provider 状态未受影响。最终 A–J 控制器的 6 项审查修复已全部完成（涉及最后两份控制器文件）；source SHA 为 `4a877c266b7c4d37d28600994754a3ed5b3a81f6c8d157094fb4624843231304`，test SHA 为 `a5a868ca583a0176e8e7401976260ddf12d9dae76464f265ccf263f3e5c257b8`，19 项测试通过。独立审查无发现；独立验证 19/19 通过，无失败或跳过；两文件 ESLint `--check` 扫描无发现，diff 为 0，验证前后 SHA 保持一致。离线控制器源文件已冻结；这不代表最终候选或最终构建已冻结，也不表示 live-ready。H/J 阻塞未解除，独立验证已完成，等待 root 最终通知；最终新登录未启动。
+
+固定 Codex `0.146.0` 的源码核对和无认证 smoke 未能证实仅允许根目录可写。原 targeted probe 通过 1/1，另一项检查在执行断言前以 134 退出。后续 smoke 记录了 `SANDBOX_INITIALIZATION_DENIED`，没有原始 stderr 可供归因。独立审查拒绝了该 wrapper 候选。既有 targeted 认证保留，测试资源已清理。该次私有证据标识为 `phase9b-outer-intersection-7yTq85`。当时 H/J 仍为 BLOCKED，等待修订基线或上游修复。
+
+新增的 failure-only `taskInputObservation` 仅记录五个 0–128 有界计数、一个 0–1,000,000 的 `messageCount` 及五个固定枚举，不含 ID、文本、原始错误、认证或 Provider 数据。源码 SHA 为 `ca989e232c13659a12a1a9cf398ab41457df15e3118364759f7bd3e047b88747`，测试 SHA 为 `0aa16e4e2a6bf2fc7f989552107402e70be71cb70de17a2319da9974f13c6977`；独立测试 32/32 通过，两文件语法检查、目标 lint、明确限定两文件的 secret scan 和 diff 检查通过，独立审查无发现。第七次 targeted 仍为上文的 task-input TIMEOUT；这些离线结果没有改变其状态或历史离线门禁计数。
+
+只读 durable-continuation 实验的 PASS 不代表原生待答交互重启续答 PASS。此前旧 HEAD `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5` 的完整 run `dd8ab0c5-c3d3-42b0-922d-dd37560e1f66`（9 PASS / 1 BLOCKED / 0 FAIL，`LIVE_PARTIAL`）仍为历史证据，不能转移到当前候选。
+
+## Phase 9B-R 检查点 — 2026-09-26（历史）
+
+用户已接受 durable-continuation 协议方案，结果为 PASS。原始实验状态为
+`EXPERIMENT_PASS`，模式为 `DURABLE_CONTINUATION_EXPERIMENT`；使用固定版本
+Codex `0.146.0`，run `6e939b66-f89d-4b8b-9fc2-6a1a89fbc2e4`。重启后成功读回持久化的
+受控待答问题缓存；同一 Thread 使用不同的新 Turn 继续。Task、restart、answer、continuation
+计数各为 1；真实 Turn 完成且 responseAccepted。`durableRecordVerified`、
+`permissionProfileConfirmed`、`historySafe` 均为 true；原生
+`matchingPendingInput=false`，`historyClassification=MISSING_PENDING_INPUT`。
+清理完成、所属进程组已退出，未强制结束进程。
+
+Node 24.19 离线测试集 156/156 通过，无失败、无跳过；lint、语法检查、diff check 和独立审查通过。
+实验源码 SHA 为 `3b472f6325995337d140d83cc0020436653735903e04f237bc3903cba444e035`，测试 SHA 为
+`4a221c24aca942d06dc121559a9dc9a157e725a89fd9e4c312456a86dc388f63`；它们绑定修改后的本地工作树，
+不属于 PR #8 的冻结 HEAD。
+
+以上段落仅记录协议方案实验：在该实验检查点，产品集成和候选 A–J 验证尚未完成。
+当时的产品集成与离线检查结果见下节；该检查点没有新的 targeted 或完整 A–J PASS。历史完整 run `dd8ab0c5-c3d3-42b0-922d-dd37560e1f66` 仍为 9 PASS / 1 BLOCKED / 0 FAIL，
+状态为 `LIVE_PARTIAL`；原始实验中的 `originalIGatePassed=false` 保持不变。安全状态为
+`RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`；认证保留，未启动新登录。PR #8 仍为 Draft/Open/unmerged，
+未创建新 PR、未合并、未进入 Phase 9C。
+
+### 产品集成与离线检查点 — 2026-09-26
+
+Durable continuation 已集成：复用现有 `TaskUserInputRequest` 和事件审计，无新表或迁移；保持同一
+Task、Execution、Thread，只允许基于已确认答案和完整安全只读历史启动一次新 Turn。请求重放、未知启动结果、取消或租约变化均保持 fail-closed。固定 Codex `0.146.0` 初始化现已 opt-out 三个已知无关通知：`remoteControl/status/changed`、`mcpServer/startupStatus/updated` 和 `thread/goal/cleared`。
+
+截至该检查点，离线检查通过：Release build 0 warning/error，.NET 383/383；format 通过；13 个 NuGet 项目无已知漏洞。API 89/89 与 DeviceNode 68/68（157/157）及 8 个命名离线 E2E 场景通过；OpenAPI JSON 和 TypeScript 两个生成文件字节一致。Node 24 headless 297/297、typecheck、build 和 renderer 检查此前通过；Phase 9B JavaScript 全集 174/174、targeted 18/18 和 lint 通过。macOS ARM64 service publish 通过，Desktop app/ZIP/ASAR 创建通过。
+
+修正 TMPDIR/profile 布局后的隔离安装仍在 20 秒内未产生 renderer ready 标记，进程仍存活。对此 owned PID 的有效 main-thread sample 得到经净化的 `SecItemAdd` 和 `SecKeychainItemCreateFromContent`，随后是 Mach IPC waits；native-load/addon 分类为 false。该证据将等待定位到 macOS Keychain item creation/IPC，与测试 bearer 持久化一致，但未确认具体 JavaScript caller 或用户可见的授权对话框，不能据此宣称已证明启动根因。此前无效的 Inspector、parser 和 path-layout 诊断不作为产品证据；本次未做产品修复。Source-secret gate PASS；two-controller scan PASS。
+
+Targeted controller freeze 的 source SHA 为 `99263439b10a36835792e45db36805107b6170feaf998f3f2276ee325f612750`，test SHA 为 `f0f62027230a285a518bdb71c314ff39e3b27ba4b2a22ee8bc9a9f46fbf86ea8`。当前 HEAD `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5` 是旧基线，相关本地更改未提交；PR #8 仍为 Draft/Open/unmerged。
+
+本轮未发起新的 Provider 调用或 Codex native/live 验收，也未启动新登录；保留认证状态已在本轮较早时检查。没有新的 targeted 或完整 A–J PASS；原始实验 `originalIGatePassed=false` 保持不变。安全状态仍为 `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`。
+
+## Phase 9B-R 此前检查点 — 2026-09-12（历史）
+
+本节记录截至 2026-09-12 的进度；更早记录及原 live 结果保留为历史，不转移到本次候选。
 安全状态继续为 `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`。仍使用原分支和 Draft PR #8，
 未创建新 PR、未合并、未进入 Phase 9C；尚未冻结最终候选，也未推送本轮修复。
 
@@ -612,8 +679,7 @@ macOS 完整 live contracts 也通过 71/71。
 `1f09342027eaf69c574393bfab97af1788bc09f1` 核对一致。此前审批模式为 Never 时的拒绝
 已作为历史事实记录在该提交中，当前推送阻断已解除。
 
-已创建 [draft PR #8](https://github.com/HoboCY/Jarvis/pull/8)，以 `full-matrix` 验证最终提交，
-禁止自动合并。远端 CI 的实际状态见 [PR checks](https://github.com/HoboCY/Jarvis/pull/8/checks)；
+PR #8 于 2026-09-07 开为草稿，后于 2026-09-28 合入 `main`。该 PR 的完整矩阵记录见 [PR #8 checks](https://github.com/HoboCY/Jarvis/pull/8/checks)。
 最终 head、run URL、十个 job 和七份 artifact 的核对结果在 PR 描述与交付回复中记录，
 不能用旧 run 或本地测试代替。live 证据仍绑定实际安装的 `daea6e6`，后续文档提交不改写该身份。
 

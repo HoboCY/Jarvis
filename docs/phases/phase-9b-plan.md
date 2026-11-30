@@ -1,6 +1,79 @@
 # Phase 9B — Desktop live acceptance
 
-## Phase 9B-R resumption — 2026-09-10
+## 2026-11-30 follow-up
+
+PR #8 merged into `main` at `61ec3ef` on September 28. The Codex 0.154.0 follow-up uses the same source branch and a new draft PR. [PR #8](https://github.com/HoboCY/Jarvis/pull/8)
+
+The latest desktop run timed out waiting for task input. Single-use write approval (H), cold-start recovery (J), and the full A–J run still need verification on the follow-up candidate. [Acceptance report](./phase-9b-live-acceptance-report.md)
+
+## 2026-09-27 checkpoint (Codex 0.154.0)
+
+- 固定 Codex `0.154.0` 未变；保留的 targeted auth 未新登录、未清理，安全状态为 `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`。9 月 27 日记录时，PR #8 仍为草稿。
+- controlled harness 已先通过真实 UI 写入 primer source message，再由受控 fixture 引用；source exact guard 保留。该受控路径不证明自然单 turn 会自动关联 source。Run `c8f39b90-c1d0-4786-8c7c-9995fb4f0ad1` 为 `SCENARIO_FAILED` / `task-completion`（restart 1）；随后 `8e924223-53cd-41d1-b7ff-c07712089067` 为 `TASK_ORIGIN_INVALID` / `task-input`（restart 0）。后者无诊断，不能归因。
+- 此前包 Run `e323c495-b418-4143-83f2-1b856cbd1092` 为 `FAIL` / `FIXTURE_INVALID` / `task-completion`：task/execution `succeeded`、input `answered`、error `absent`；starting/started 各 2、completed 1、failed 0；restart 1、`signalrPaused=true`、`cleanup=true`、`normalQuitCompleted=false`。计数按对应事件统计，未按 continuation 区分；不能据此判为重复，也不能单独确认仅一次 continuation。失败前 `validateCompleted` 已通过 same Task/Execution/Thread、显式答案、按 `ContinuationInputId` 筛出的恰好一对 continuation audit，以及 alpha 持久化回答校验；随后 `fixtureValue`/`result.includes` 检查失败。具体 fixture/result 分支仍待安全诊断定位，后续 gaps 未运行。
+- 最新 Run `f3f5d1cb-378b-4f3a-b849-3331046a0efb` 为 `FAIL` / `TIMEOUT` / `task-input`：Realtime `connected`；UI/DB task、execution、input、approval 均为 0，IPC start/success/error 均为 0；messageCount 4，最后消息为 `assistant` / `text` / `completed`；restart 0、`cleanup=true`。该次未触发 fixture 分类；IPC 计数为 0 不能归因 Provider 未发 tool。
+- 离线产品诊断新增 completion 8 字段及 origin 8 值枚举；worker tests 38/38、独立 test 命令 exit 0（count parser 失败，未记录独立数量）、lint、diff、scoped scan（0 findings）通过，独立 review PASS。DeviceNode continuation guard 严格校验 `deprecationNotice`（`summary` 为 string，`details` 可缺省、string 或 null，拒绝额外字段）；notice 正文不持久化，unknown/request/sequence fences 保留。focused 9/9、独立 full DeviceNode exit 0（未记录数量）、Release build、format、publish 均 exit 0。
+- 当前 service API 包为 51,028,512 bytes / SHA-256 `6cc691e8afb887fce70452ec805358687604f0a490b62f861993d844960a5087`，DeviceNode 包为 50,929,632 bytes / SHA-256 `5fc48bd1f390a0b941c8897fcf4ebd13c8ff65bbdd9c7bc3e464feff4dfee607`；manifest binding 通过，未记录 manifest hash。既有 Desktop 包未变：139,911,930 bytes / SHA-256 `ba0d8b9b88dd4d6e22a613c40a4bc2eb003ab136709125f10da2827665130e0e`。
+- Native pending interaction 仍为 `BLOCKED_CODEX_PROTOCOL_LIMITATION` / `CODEX_PENDING_INTERACTION_NOT_RESUMABLE`；H/J 为 `UNVERIFIED`。24 项 dummy-environment native checks 不等同产品三变量 H 验收。normal quit、rotation、SignalR catch-up、Conversation restore 和完整 A–J 尚未验收。本次仅更新文档并做 diff check；未发起 live/provider/auth 操作，也未 commit/push。受限只读 `dynamicTools` 实验接口方案待用户决定；当前未实施、未放宽 gates、未重复 live。
+
+## Previous checkpoint — 2026-09-27 (pinned Codex 0.146.0 historical)
+
+Work remains on the existing branch at HEAD `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5`; PR #8 is Draft/Open/unmerged. This turn created no commit or push, no new PR, no merge, and no Phase 9C work.
+
+Offline gates: .NET 383/383; current Desktop headless 298/298 with zero skips; typecheck and lint pass; product/interactive/evidence/live contracts pass 82/82. The frontend startup fix was covered by a bounded-timeout regression that first failed and then passed; independent review found no issues. The product helper change passed 31 tests covering task-scoped database reads, multi-task metadata, and a hidden-observation UI scalar; it adds no product API or schema. The new macOS ARM64 ZIP containing the frontend fix passed installation, startup, persistence restart, and all packaging gates; hashes for all nine immutable files matched. Public artifact `Jarvis-darwin-arm64-0.1.0.zip` has SHA-256 `05f9bdb7295f951eadcf7896c9f57e054e1aa7d78470405f729de8dba5634d36`; the manifest is mode 600 and the package is unsigned-test.
+
+The first six targeted attempts failed and their owned run directories were cleaned. Attempt seven used the new package and retained authentication, and ended `FAIL` / `LIVE_PARTIAL` / `TIMEOUT`. Safe evidence is `product-targeted-gaps-f4e2f95c-4965-4fe6-8295-43c9f1ce66b6.json`: `failureStage=task-input`, Realtime was `connected`, Device Node restarts were 0, `cleaned=true`, and `normalQuitCompleted=false`; one conversation and one Realtime connection were actually observed. Remaining automation counts are configured defaults, not actual calls or usage. Realtime startup passed after its fix. The 120-second acceptance predicate required both database task count 1 and UI input `pending` in the same poll; they never co-occurred. The bounded investigation is complete and establishes only that the predicate was unmet. Cleanup deleted the database, so the underlying runtime task/input cause remains unknown; this does not prove the Provider emitted no input. Node restart, continuation, rotation, normal quit, SignalR, and cold restore remain unverified. Do not blindly retry live in this attempt; any further diagnostic should use only last metadata counts and fixed states, without raw data.
+
+The current authentication was retained; no repeat login is needed for targeted testing. We did not read or directly display authentication contents; only official authentication status was checked. The trusted launcher read the required AzureOpenAI and DeepSeek fields into trusted memory for use; their values were not output, summarized, hashed, logged, copied, or committed. Security status is `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`. On Codex `0.146.0`, the isolated H check detected a write outside the allowed root. The check stopped with `OBSERVED_STOP`. Only the owned fixture was affected, all owned resources were cleaned up, and H/J remained blocked. Symlink, `.env`, and network checks remain unverified. Authentication and Provider state were not affected. All six final A–J controller review fixes are complete in the final two controller files; source SHA is `4a877c266b7c4d37d28600994754a3ed5b3a81f6c8d157094fb4624843231304`, test SHA is `a5a868ca583a0176e8e7401976260ddf12d9dae76464f265ccf263f3e5c257b8`, and 19 tests pass. Independent review completed with no findings; independent verification passed 19/19 with zero failures or skips. The two-file ESLint `--check` scan found no issues, diff was 0, and hashes matched before and after verification. The offline controller sources are frozen; this does not freeze the final candidate or final build, nor does it establish live readiness. H/J remain blocked; independent verification is complete and awaits the root's final notice. Final fresh login has not started.
+
+A source review and an unauthenticated smoke test on Codex `0.146.0` did not establish root-only enforcement. The targeted probe passed 1/1. A separate check exited 134 before its assertions, and a later smoke recorded `SANDBOX_INITIALIZATION_DENIED` without raw stderr. Independent review rejected the candidate wrapper. The targeted login was preserved and test-owned resources were cleaned up. The private smoke evidence was recorded under `phase9b-outer-intersection-7yTq85`. H/J remained blocked pending a revised baseline or upstream fix.
+
+The new failure-only `taskInputObservation` records only five bounded counts (0–128), one `messageCount` (0–1,000,000), and five fixed enums; it emits no IDs, text, raw errors, authentication, or Provider data. Source SHA `ca989e232c13659a12a1a9cf398ab41457df15e3118364759f7bd3e047b88747` and test SHA `0aa16e4e2a6bf2fc7f989552107402e70be71cb70de17a2319da9974f13c6977` were independently verified: 32/32 tests pass, both-file syntax checks, targeted lint, explicit two-file secret scan, and diff check pass; independent review found no findings. Attempt seven remains the task-input TIMEOUT described above; these offline results do not change that live result or prior offline gate totals.
+
+The read-only durable-continuation experiment PASS does not prove native pending-interaction resumption after restart. The earlier full run `dd8ab0c5-c3d3-42b0-922d-dd37560e1f66` at old HEAD `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5` remains historical evidence (9 PASS / 1 BLOCKED / 0 FAIL, `LIVE_PARTIAL`) and does not transfer to the current candidate.
+
+## Previous checkpoint — 2026-09-26 (historical)
+
+The user accepted the durable-continuation protocol scheme as PASS. The raw
+experiment status is `EXPERIMENT_PASS`, mode `DURABLE_CONTINUATION_EXPERIMENT`,
+using pinned Codex `0.146.0`, run `6e939b66-f89d-4b8b-9fc2-6a1a89fbc2e4`.
+After restart, the persistent controlled pending-question cache was read back;
+the same Thread continued on a distinct new Turn. Task, restart, answer, and
+continuation counts were each 1; the real Turn completed and the response was
+accepted. `durableRecordVerified`, `permissionProfileConfirmed`, and
+`historySafe` were true, while native `matchingPendingInput` was false and
+`historyClassification` was `MISSING_PENDING_INPUT`. Cleanup completed, the
+owned process group was gone, and no forced kill was needed.
+
+The Node 24.19 offline suite passed 156/156 with no failures or skips; lint,
+syntax, diff check, and independent review passed. Experiment source SHA
+`3b472f6325995337d140d83cc0020436653735903e04f237bc3903cba444e035` and test
+SHA `4a221c24aca942d06dc121559a9dc9a157e725a89fd9e4c312456a86dc388f63` bind
+the modified local worktree, not PR #8's frozen HEAD.
+
+The preceding paragraphs record the protocol-scheme experiment only. Product
+integration had since been implemented; see the offline checkpoint recorded
+below. No candidate-specific targeted A–J result or complete A–J acceptance
+has a PASS result. The prior
+full run `dd8ab0c5-c3d3-42b0-922d-dd37560e1f66` remains 9 PASS / 1 BLOCKED / 0
+FAIL with `LIVE_PARTIAL`; the raw experiment's `originalIGatePassed=false`
+remains unchanged. Security status is `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`;
+authentication was retained and no new login was started. PR #8 remains
+Draft/Open/unmerged; no new PR or Phase 9C work is included.
+
+### Product integration and offline checkpoint — 2026-09-26
+
+Durable continuation is integrated using the existing `TaskUserInputRequest` and event audit; it adds no table or migration. Recovery preserves the Task, Execution, and Thread and permits one new Turn only from a confirmed answer plus complete, safe read-only history. Reissued requests, uncertain native starts, cancellation, and lease loss remain fail-closed. Pinned Codex `0.146.0` initialization opts out of exactly `remoteControl/status/changed`, `mcpServer/startupStatus/updated`, and `thread/goal/cleared`.
+
+Offline gates are green: Release build has 0 warnings/errors; .NET tests 383/383; format passes; 13 NuGet projects have no reported vulnerabilities. API tests pass 89/89 and DeviceNode tests 68/68 (157/157 total); eight named offline E2E scenarios pass. The two generated OpenAPI files are byte-identical. Node 24 headless tests 297/297, typecheck, build, and renderer passed at the earlier checkpoint; Phase 9B JavaScript passes 174/174 overall, targeted checks 18/18, and lint. macOS ARM64 service publish and Desktop app/ZIP/ASAR creation pass.
+
+The corrected TMPDIR/profile installed-app smoke still produced no renderer ready marker within 20 seconds while the process remained alive. A valid main-thread sample from its owned PID contained sanitized `SecItemAdd` and `SecKeychainItemCreateFromContent` frames followed by Mach IPC waits; the native-load/addon category was false. This locates activity at macOS Keychain item creation/IPC, consistent with test-bearer persistence, but does not identify the exact JavaScript caller or prove a visible authorization dialog or the startup root cause. Earlier invalid Inspector, parser, and path-layout diagnostics are excluded from product evidence. No product fix was made. The source-secret gate and two-controller scan both PASS.
+
+The targeted controller freeze source SHA is `99263439b10a36835792e45db36805107b6170feaf998f3f2276ee325f612750`; test SHA is `f0f62027230a285a518bdb71c314ff39e3b27ba4b2a22ee8bc9a9f46fbf86ea8`. HEAD `1c195989728da5bfadd3bfcbf8936dec5a0f6eb5` remains the old baseline and local changes are uncommitted; PR #8 is Draft/Open/unmerged.
+
+No new Provider call, Codex native/live acceptance run, or login was started at that checkpoint; retained authentication status was checked earlier in the turn. There was no new targeted or full A–J PASS, and the raw experiment's `originalIGatePassed=false` remained. Security status remained `RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE`. The smoke sample did not establish the exact caller or a visible authorization dialog; the later package and startup results are recorded in the current checkpoint above.
+
+## Phase 9B-R resumption — 2026-09-10 (historical checkpoint)
 
 The controlling specification is PR #8 comment `5567414121`, with the user's
 2026-09-10 security confirmation and execution-order clarification. Work remains
@@ -157,10 +230,10 @@ to approved state fields, enums, counts, UUIDs, booleans, bounded error codes, a
 SHAs; OAuth URLs, tokens, credentials, private text, generic DOM/UI dumps, full
 accessibility trees, and unrestricted screenshots remain prohibited.
 
-The prior `LIVE_PARTIAL` run remains historical evidence only. No new live result
-or final candidate is claimed by this resumption record. Provider boundaries,
-hard budgets, migration rollback limits, and exact-SHA review/CI requirements in
-the specification remain in force.
+As of this 2026-09-10 resumption checkpoint, the prior `LIVE_PARTIAL` run remained
+historical evidence only and no new live result or final candidate was claimed.
+Provider boundaries, hard budgets, migration rollback limits, and exact-SHA
+review/CI requirements in the specification remain in force.
 
 Initial offline verification on the resumption baseline:
 
@@ -487,9 +560,8 @@ commands and results in the acceptance report.
 ## Delivery and rollback
 
 The acceptance report distinguishes verified, unsupported, blocked and unverified scenarios.
-Review the final diff independently for standards and specification fit. Push only scoped
-commits to the existing branch and PR #8 with the `full-matrix` label; do not create another
-PR or merge PR #8.
+Review the final diff independently for standards and specification fit. Push the follow-up commits to `codex/phase9b-desktop-golden-path` and open a new
+draft PR into `main` with the `full-matrix` label. Keep it in draft while live acceptance is pending.
 Remote CI success must refer to the final PR head SHA; live evidence remains bound to its
 installed candidate SHA. Phase 9C does not begin in this task.
 

@@ -150,12 +150,16 @@ accepted.
 ## Codex restart protocol probe
 
 `codex-restart-probe.mjs` is a separate, bounded protocol experiment for pinned
-Codex `0.146.0`. Its offline contracts run through
+Codex `0.154.0`. Its offline contracts run through
 `pnpm test:phase9b-live-contract`; they do not authenticate or invoke Codex.
 The real entry requires the resolved security status, passed Desktop/probe
-offline gates, the pinned binary, and newly created owner-only authentication
-metadata supplied as `PHASE9B_CODEX_AUTH_METADATA`. The metadata is claimed
-once and must never refer to an earlier login or runtime.
+offline gates, the pinned binary, and valid owner-only targeted authentication
+metadata supplied as `PHASE9B_CODEX_AUTH_METADATA`. The probe claims that
+metadata once and creates a fresh owner-only runtime using the approved targeted
+Codex home. Cleanup removes only probe-owned resources and preserves that login.
+The 0.154.0 request schema requires boolean `isBlocking`; both `true` and `false`
+continue through the same explicit-answer flow. Final A–J authentication remains
+governed by its separate candidate-bound contract.
 
 Use the reviewed private-capture login and execution controller. It suppresses
 all raw login/App Server output and validates the probe's bounded projection

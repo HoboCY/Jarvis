@@ -32,6 +32,10 @@ export const DESKTOP_AUTOMATION_TEST_IDS = Object.freeze({
   userInputStatus: "phase9b-user-input-status",
   approvalStatus: "phase9b-approval-status",
   signalrStatus: "phase9b-signalr-status",
+  delegateIpcStartCount: "phase9b-delegate-ipc-start-count",
+  delegateIpcSuccessCount: "phase9b-delegate-ipc-success-count",
+  delegateIpcErrorCount: "phase9b-delegate-ipc-error-count",
+  delegateIpcLastErrorCategory: "phase9b-delegate-ipc-last-error-category",
   artifactSha256: "phase9b-artifact-sha256"
 });
 
@@ -90,6 +94,10 @@ const TEST_ID_TYPES = new Map([
   [DESKTOP_AUTOMATION_TEST_IDS.userInputStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.approvalStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.signalrStatus, "enum"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcStartCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcSuccessCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcErrorCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcLastErrorCategory, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.artifactSha256, "sha256"]
 ]);
 
@@ -115,6 +123,23 @@ const STATE_ENUMS = new Set([
   "hidden",
   "loading",
   "muted",
+  "invalid_input",
+  "not_found",
+  "not_pending",
+  "forbidden",
+  "unauthorized",
+  "conflict",
+  "cancelled",
+  "already_completed",
+  "unsupported",
+  "not_configured",
+  "network_unavailable",
+  "timeout",
+  "backend_unavailable",
+  "persistence_unavailable",
+  "wake_unavailable",
+  "unknown",
+  "none",
   "offline",
   "online",
   "paused",
@@ -491,6 +516,10 @@ function sanitizeState(value) {
     throw automationError("INVALID_AUTOMATION_OUTPUT");
   }
   if (type === "count" && !isBoundedCount(value.value)) {
+    throw automationError("INVALID_AUTOMATION_OUTPUT");
+  }
+  if (type === "count-or-unavailable"
+      && value.value !== "unavailable" && !isBoundedCount(value.value)) {
     throw automationError("INVALID_AUTOMATION_OUTPUT");
   }
   if (type === "uuid" && !UUID_PATTERN.test(value.value ?? "")) {

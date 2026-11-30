@@ -48,6 +48,7 @@ const ERROR_CATEGORIES = new Set([
   "SCENARIO_DRIVER_FAILED",
   "TIMEOUT",
   "BUDGET_EXHAUSTED",
+  "CODEX_PENDING_INTERACTION_NOT_RESUMABLE",
   "UNSUPPORTED_DEEPSEEK_BACKGROUND",
   "PROCESS_START_FAILED",
   "PROCESS_ERROR",
@@ -140,6 +141,7 @@ export function validateEvidence(evidence) {
     "errors",
     "secretScan",
     "securityRemediation",
+    "executionStatus",
     "desktopAutomation"
   ], [
     "schemaVersion",
@@ -166,6 +168,12 @@ export function validateEvidence(evidence) {
       || !UTC_PATTERN.test(evidence.startedAtUtc)
       || !UTC_PATTERN.test(evidence.finishedAtUtc)
       || !TOP_LEVEL_STATUS_VALUES.has(evidence.status)) {
+    throw invalidEvidence();
+  }
+  if (evidence.executionStatus !== undefined
+      && !["COMPLETE", "STOPPED"].includes(evidence.executionStatus)
+      || evidence.status === "PASS" && evidence.executionStatus !== undefined
+        && evidence.executionStatus !== "COMPLETE") {
     throw invalidEvidence();
   }
   if (Date.parse(evidence.finishedAtUtc) < Date.parse(evidence.startedAtUtc)) {

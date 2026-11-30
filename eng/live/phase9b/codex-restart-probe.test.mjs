@@ -19,8 +19,12 @@ import {
   createCodeOwnedTestProcessLifecycle,
   createMonotonicDeadline,
   claimProbeConsumption,
+  claimDurableContinuationIntent,
+  persistDurablePendingRecord,
+  readDurablePendingRecord,
   projectProbeOutput,
   runCodexRestartProbe,
+  runProbeCli,
   safeExternalIdHash,
   verifyAuthMetadata
 } from "./codex-restart-probe.mjs";
@@ -29,6 +33,19 @@ const THREAD_ID = "thread-a";
 const TURN_ID = "turn-a";
 const ITEM_ID = "item-a";
 const REQUEST_ID = 41;
+const DURABLE_PENDING_RECORD = Object.freeze({
+  schemaVersion: 1,
+  runId: "123e4567-e89b-42d3-a456-426614174000",
+  taskId: "123e4567-e89b-42d3-a456-426614174001",
+  threadId: THREAD_ID,
+  oldTurnId: TURN_ID,
+  itemId: ITEM_ID,
+  requestIdType: "number",
+  requestId: REQUEST_ID,
+  questionIds: ["choice"],
+  choices: ["alpha", "beta"],
+  answer: "alpha"
+});
 const TEST_PROCESS_PATH = "/usr/bin:/bin";
 const CALLER_PROCESS_PATH = process.env.PATH;
 
@@ -46,6 +63,7 @@ after(() => {
 
 function userInputParams(overrides = {}) {
   return {
+    isBlocking: false,
     itemId: ITEM_ID,
     threadId: THREAD_ID,
     turnId: TURN_ID,
@@ -191,6 +209,9 @@ class FakeNativeChild extends EventEmitter {
       return;
     }
     if (message.method === CODEX_APP_SERVER_METHODS.threadResume) {
+      if (this.generation === 2 && this.mode === "continuation-deprecation-notice") {
+        this.emitJson({ method: "deprecationNotice", params: { summary: "", details: null } });
+      }
       this.emitJson({
         id: message.id,
         result: {
@@ -238,7 +259,7 @@ class FakeNativeChild extends EventEmitter {
           }
           this.emitRequest("native-turn");
         });
-      } else if (["continuation", "continuation-late-reissue"].includes(this.mode)) {
+      } else if (["continuation", "continuation-late-reissue", "continuation-deprecation-notice", "durable-continuation"].includes(this.mode)) {
         queueMicrotask(() => this.emitCompletion("continuation-turn", "completed"));
       } else if (this.mode === "continuation-failed" || this.mode === "continuation-interrupted") {
         queueMicrotask(() => this.emitCompletion(
@@ -255,9 +276,13 @@ class FakeNativeChild extends EventEmitter {
         this.emitJson({ id: message.id, error: { code: "native-error" } });
         return;
       }
-      const items = this.mode === "unsafe-history"
-        ? [{ type: "commandExecution", id: "unsafe-item" }]
-        : ["continuation", "continuation-late-reissue", "continuation-failed", "continuation-interrupted", "continuation-completed-error"].includes(this.mode)
+      const items = ["unsafe-history", "durable-continuation-unknown"].includes(this.mode)
+        ? [{ type: "futureItem", id: "unsafe-item" }]
+        : this.mode === "durable-continuation-effectful"
+          ? [{ type: "commandExecution", id: "effectful-item" }]
+          : this.mode === "durable-continuation-compaction"
+            ? [{ type: "contextCompaction", id: "compaction-item" }]
+        : ["continuation", "continuation-late-reissue", "continuation-deprecation-notice", "continuation-failed", "continuation-interrupted", "continuation-completed-error"].includes(this.mode)
           ? [controlledThreadItem()]
           : [];
       this.emitJson({
@@ -265,7 +290,12 @@ class FakeNativeChild extends EventEmitter {
         result: {
           thread: {
             id: "native-thread",
-            turns: [{ id: "native-turn", status: "inProgress", items }]
+            turns: [{
+              id: "native-turn",
+              status: this.mode.startsWith("durable-continuation") || ["continuation", "continuation-deprecation-notice"].includes(this.mode) ? "interrupted" : "inProgress",
+              ...(this.mode === "durable-continuation-summary" ? { itemsView: "summary" } : {}),
+              items
+            }]
           }
         }
       });
@@ -350,6 +380,7 @@ class FakeNativeChild extends EventEmitter {
         itemId: "native-item",
         threadId: "native-thread",
         turnId,
+        isBlocking: false,
         questions: [{
           header: "Choice",
           id: "choice",
@@ -384,6 +415,7 @@ class FakeNativeChild extends EventEmitter {
         itemId: "native-item",
         threadId: "native-thread",
         turnId,
+        isBlocking: false,
         questions: [{
           header: "Choice",
           id: "choice",
@@ -810,7 +842,8 @@ async function runPublicFakeProbe(mode, {
   maxDurationMs = undefined,
   signal = undefined,
   onTurnStartResponse = undefined,
-  capture = undefined
+  capture = undefined,
+  durableContinuationExperiment = false
 } = {}) {
   const fixture = await createAuthFixture();
   const fake = createFakeNative({ mode, onTurnStartResponse });
@@ -826,6 +859,7 @@ async function runPublicFakeProbe(mode, {
       spawnProcess: fake.spawnProcess,
       maxDurationMs,
       signal,
+      durableContinuationExperiment,
       testSeam: {
         verifyAuthMetadata: async () => ({
           runId: fixture.metadata.runId,
@@ -1009,6 +1043,7 @@ test("rejects malformed or effectful typed notifications and removed notificatio
     }
   }, PROBE_ERROR_CODES.PROTOCOL_INVALID);
   await assertNotificationRejected({ method: "error", params: { message: "private" } }, PROBE_ERROR_CODES.PROBE_RUNTIME_ERROR);
+  await assertNotificationRejected({ method: "deprecationNotice", params: { details: null } }, PROBE_ERROR_CODES.PROTOCOL_INVALID);
   await assertNotificationRejected({ method: "item/agentMessage/completed", params: {} }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST);
   await assertNotificationRejected({ method: "item/reasoning/summaryTextDone", params: {} }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST);
   await assertNotificationRejected({
@@ -1118,7 +1153,7 @@ test("accepts a real resolved notification after the single answer without synth
         createProcessLifecycle: createCodeOwnedTestProcessLifecycle
       }
     });
-    assert.equal(output.status, "PASS");
+    assert.equal(output.status, "PASS", `${output.phase}:${output.errorCode}`);
     assert.equal(output.answerCount, 1);
     assert.equal(output.resolvedObserved, true);
   } finally {
@@ -1202,6 +1237,21 @@ test("probe output is a strict projection with bounded values and no external id
   assert.equal(output.status, "PASS");
   assert.equal(output.threadIdSha256, safeExternalIdHash(THREAD_ID));
   assert.equal("threadId" in output, false);
+  const unclassified = projectProbeOutput({
+    schemaVersion: 1,
+    status: "FAIL",
+    historyClassification: "UNCLASSIFIED_HISTORY",
+    historyUnclassifiedReason: "UNKNOWN_ITEM_TYPE"
+  });
+  assert.equal(unclassified.historyUnclassifiedReason, "UNKNOWN_ITEM_TYPE");
+  assert.throws(
+    () => projectProbeOutput({ schemaVersion: 1, status: "FAIL", historyClassification: "UNCLASSIFIED_HISTORY", historyUnclassifiedReason: "controlled-private-material" }),
+    (error) => error.code === PROBE_ERROR_CODES.OUTPUT_REJECTED
+  );
+  assert.throws(
+    () => projectProbeOutput({ schemaVersion: 1, status: "FAIL", historyClassification: "EFFECTFUL_HISTORY", historyUnclassifiedReason: "TURN_FAILED" }),
+    (error) => error.code === PROBE_ERROR_CODES.OUTPUT_REJECTED
+  );
   assert.throws(
     () => projectProbeOutput({ schemaVersion: 1, status: "PASS", unknown: "value" }),
     (error) => error.code === PROBE_ERROR_CODES.OUTPUT_REJECTED
@@ -1222,6 +1272,7 @@ test("probe output is a strict projection with bounded values and no external id
 
 test("rejected protocol diagnostics expose only fixed methods and never private input", async () => {
   for (const [message, expected, errorCode] of [
+    [{ method: "modelProvider/authRecoveryStarted", params: { private: "controlled-private-material" } }, { kind: "notification", method: "modelProvider/authRecoveryStarted" }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST],
     [{ method: "thread/settings/updated", params: { private: "controlled-private-material" } }, { kind: "notification", method: "thread/settings/updated" }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST],
     [{ method: "controlled-private-material", params: {} }, { kind: "notification", method: "UNKNOWN" }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST],
     [{ id: 19, method: "attestation/generate", params: { private: "controlled-private-material" } }, { kind: "serverRequest", method: "attestation/generate" }, PROBE_ERROR_CODES.UNSUPPORTED_REQUEST],
@@ -1367,6 +1418,37 @@ test("server request registry accepts only the current logical request and consu
   );
 });
 
+test("0.154 user-input requests require isBlocking and accept either mode", () => {
+  for (const isBlocking of [false, true]) {
+    const registry = new ServerRequestRegistry();
+    registry.beginProcess(1);
+    assert.equal(registry.observe({
+      processGeneration: 1,
+      requestId: REQUEST_ID,
+      method: CODEX_APP_SERVER_METHODS.requestUserInput,
+      params: userInputParams({ isBlocking })
+    }).kind, "INITIAL_REQUEST");
+    assert.deepEqual(registry.consumeAnswer({
+      processGeneration: 1,
+      requestId: REQUEST_ID,
+      answers: { choice: { answers: ["alpha"] } }
+    }), { answers: { choice: { answers: ["alpha"] } } });
+  }
+
+  const missingIsBlocking = userInputParams();
+  delete missingIsBlocking.isBlocking;
+  for (const params of [missingIsBlocking, userInputParams({ isBlocking: "false" })]) {
+    const registry = new ServerRequestRegistry();
+    registry.beginProcess(1);
+    assert.throws(() => registry.observe({
+      processGeneration: 1,
+      requestId: REQUEST_ID,
+      method: CODEX_APP_SERVER_METHODS.requestUserInput,
+      params
+    }), error => error.code === PROBE_ERROR_CODES.INVALID_REQUEST);
+  }
+});
+
 test("native other-input flag preserves identity without allowing uncontrolled answers", () => {
   const registry = new ServerRequestRegistry();
   registry.beginProcess(1);
@@ -1510,17 +1592,40 @@ test("history classifier permits one read-only pending interaction and rejects u
   }), pending);
   assert.equal(explicitFull.safeContinuation, true);
 
+  const interrupted = classifyThreadHistory(readHistory({
+    thread: {
+      ...readHistory().thread,
+      turns: [{ ...readHistory().thread.turns[0], status: "interrupted" }]
+    }
+  }), pending);
+  assert.equal(interrupted.safeContinuation, true);
+  assert.equal(interrupted.historyClassification, "MATCHING_READ_ONLY_PENDING");
+  assert.equal(interrupted.historyUnclassifiedReason, undefined);
+
   for (const itemsView of ["summary", "notLoaded", "futureView"]) {
     const incompleteView = classifyThreadHistory(readHistory({
       thread: {
         ...readHistory().thread,
-        turns: [{ ...readHistory().thread.turns[0], itemsView }]
+        turns: [{ ...readHistory().thread.turns[0], status: "interrupted", itemsView }]
       }
     }), pending);
     assert.equal(incompleteView.safeContinuation, false);
     assert.equal(incompleteView.unclassified, true);
     assert.equal(incompleteView.historyClassification, "UNCLASSIFIED_HISTORY");
+    assert.equal(incompleteView.historyUnclassifiedReason, "ITEMS_VIEW_INCOMPLETE");
   }
+
+  const missingItems = classifyThreadHistory({
+    thread: { id: THREAD_ID, turns: [{ id: TURN_ID, status: "inProgress" }] }
+  }, pending);
+  assert.equal(missingItems.historyClassification, "UNCLASSIFIED_HISTORY");
+  assert.equal(missingItems.historyUnclassifiedReason, "ITEMS_MISSING");
+
+  const malformedItem = classifyThreadHistory({
+    thread: { id: THREAD_ID, turns: [{ id: TURN_ID, status: "inProgress", items: [null] }] }
+  }, pending);
+  assert.equal(malformedItem.historyClassification, "UNCLASSIFIED_HISTORY");
+  assert.equal(malformedItem.historyUnclassifiedReason, "ITEM_SHAPE");
 
   const questionsOnly = classifyThreadHistory(readHistory({
     thread: {
@@ -1637,6 +1742,8 @@ test("history classifier permits one read-only pending interaction and rejects u
     }), pending);
     assert.equal(extraTurn.safeContinuation, false);
     assert.equal(extraTurn.matchingPendingInput, false);
+    assert.equal(extraTurn.historyClassification, "UNCLASSIFIED_HISTORY");
+    assert.equal(extraTurn.historyUnclassifiedReason, "TURN_COUNT");
   }
 
   const wrongItem = classifyThreadHistory(readHistory({
@@ -1699,11 +1806,12 @@ test("history classifier permits one read-only pending interaction and rejects u
   const unknown = classifyThreadHistory(readHistory({
     thread: {
       id: THREAD_ID,
-      turns: [{ id: TURN_ID, status: "inProgress", items: [{ type: "futureItem", id: "future" }] }]
+      turns: [{ id: TURN_ID, status: "interrupted", items: [{ type: "futureItem", id: "future" }] }]
     }
   }), pending);
   assert.equal(unknown.safeContinuation, false);
   assert.equal(unknown.unclassified, true);
+  assert.equal(unknown.historyUnclassifiedReason, "UNKNOWN_ITEM_TYPE");
 
   const wrongThread = classifyThreadHistory(readHistory(), { ...pending, threadId: "thread-b" });
   assert.equal(wrongThread.safeContinuation, false);
@@ -1712,13 +1820,18 @@ test("history classifier permits one read-only pending interaction and rejects u
   const safeOnly = classifyThreadHistory({
     thread: {
       id: THREAD_ID,
-      turns: [{ id: TURN_ID, status: "inProgress", items: [{ type: "userMessage", id: "history-user" }] }]
+      turns: [{ id: TURN_ID, status: "interrupted", items: [{ type: "userMessage", id: "history-user" }] }]
     }
   }, pending);
   assert.equal(safeOnly.safeContinuation, false);
   assert.equal(safeOnly.matchingPendingInput, false);
 
-  for (const status of ["completed", "failed", "interrupted"]) {
+  for (const [status, reason] of [
+    ["completed", "TURN_COMPLETED"],
+    ["failed", "TURN_FAILED"],
+    ["pending", "TURN_STATUS_UNKNOWN"],
+    ["futureStatus", "TURN_STATUS_UNKNOWN"]
+  ]) {
     const terminal = classifyThreadHistory(readHistory({
       thread: {
         id: THREAD_ID,
@@ -1736,6 +1849,7 @@ test("history classifier permits one read-only pending interaction and rejects u
       }
     }), pending);
     assert.equal(terminal.safeContinuation, false);
+    assert.equal(terminal.historyUnclassifiedReason, reason);
   }
 });
 
@@ -1799,11 +1913,13 @@ test("recovery boundary chooses reissue, safe continuation, or bounded fail-clos
   const decision = unsafe.decide(readHistory({
     thread: {
       id: THREAD_ID,
-      turns: [{ id: TURN_ID, status: "inProgress", items: [{ type: "commandExecution", id: "command" }] }]
+      turns: [{ id: TURN_ID, status: "inProgress", items: [{ type: "futureItem", id: "future" }] }]
     }
   }));
   assert.equal(decision.mode, RECOVERY_MODES.NOT_RESUMABLE);
   assert.equal(decision.errorCode, PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
+  assert.equal(decision.historyClassification, "UNCLASSIFIED_HISTORY");
+  assert.equal(decision.historyUnclassifiedReason, "UNKNOWN_ITEM_TYPE");
   assert.equal(decision.unseenRequestDisposition, "NOT_ATTEMPTED_UNSEEN_REQUEST");
 });
 
@@ -2454,13 +2570,157 @@ test("public probe waits for expected absence before bounded C", async () => {
   assert.equal(output.continuationCount, 0);
 });
 
+test("public probe reports the fixed reason for unclassified history and stays blocked", async () => {
+  const output = await runPublicFakeProbe("unsafe-history");
+  assert.equal(output.status, "BLOCKED_CODEX_PROTOCOL_LIMITATION");
+  assert.equal(output.mode, RECOVERY_MODES.NOT_RESUMABLE);
+  assert.equal(output.historyClassification, "UNCLASSIFIED_HISTORY");
+  assert.equal(output.historyUnclassifiedReason, "UNKNOWN_ITEM_TYPE");
+  assert.equal(output.restartCount, 1);
+  assert.equal(output.answerCount, 0);
+  assert.equal(output.continuationCount, 0);
+});
+
 test("public probe performs one bounded safe continuation with one answer budget", async () => {
   const output = await runPublicFakeProbe("continuation", { maxDurationMs: 10_000 });
   assert.equal(output.status, "PASS");
   assert.equal(output.mode, RECOVERY_MODES.SAFE_CONTINUATION);
+  assert.equal(output.sameThread, true);
   assert.equal(output.continuationCount, 1);
   assert.equal(output.answerCount, 1);
+  assert.equal(output.oldTurnIdSha256, safeExternalIdHash("native-turn"));
+  assert.equal(output.newTurnIdSha256, safeExternalIdHash("continuation-turn"));
+  assert.notEqual(output.oldTurnIdSha256, output.newTurnIdSha256);
   assert.deepEqual(output.budget.used, { task: 1, restart: 1, answer: 1, continuation: 1 });
+});
+
+test("durable records are private, read back exactly, and reject missing, mismatched, tampered, or duplicate intent", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "durable-record-phase9b-"));
+  await chmod(root, 0o700);
+  const pendingPath = join(root, ".phase9b-durable-pending.json");
+  const intentPath = join(root, ".phase9b-durable-continuation-intent.json");
+  try {
+    await assert.rejects(
+      readDurablePendingRecord(root, DURABLE_PENDING_RECORD),
+      (error) => error.code === PROBE_ERROR_CODES.AUTH_METADATA_INVALID
+    );
+    await persistDurablePendingRecord(root, DURABLE_PENDING_RECORD);
+    const pendingMetadata = await lstat(pendingPath);
+    assert.equal(pendingMetadata.mode & 0o777, 0o600);
+    assert.deepEqual(await readDurablePendingRecord(root, DURABLE_PENDING_RECORD), DURABLE_PENDING_RECORD);
+    await assert.rejects(
+      readDurablePendingRecord(root, { ...DURABLE_PENDING_RECORD, taskId: "123e4567-e89b-42d3-a456-426614174002" }),
+      (error) => error.code === PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE
+    );
+    await writeFile(pendingPath, `${JSON.stringify({ ...DURABLE_PENDING_RECORD, answer: "beta" })}\n`);
+    await chmod(pendingPath, 0o600);
+    await assert.rejects(
+      readDurablePendingRecord(root, DURABLE_PENDING_RECORD),
+      (error) => error.code === PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE
+    );
+    await claimDurableContinuationIntent(root, DURABLE_PENDING_RECORD);
+    assert.equal((await lstat(intentPath)).mode & 0o777, 0o600);
+    await assert.rejects(
+      claimDurableContinuationIntent(root, DURABLE_PENDING_RECORD),
+      (error) => error.code === PROBE_ERROR_CODES.PROBE_ALREADY_CONSUMED
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("durable experiment fails closed on incomplete or unsafe history and remains opt-in", async () => {
+  for (const [mode, classification, reason] of [
+    ["durable-continuation-summary", "UNCLASSIFIED_HISTORY", "ITEMS_VIEW_INCOMPLETE"],
+    ["durable-continuation-compaction", "UNCLASSIFIED_HISTORY", "ITEMS_VIEW_INCOMPLETE"],
+    ["durable-continuation-unknown", "UNCLASSIFIED_HISTORY", "UNKNOWN_ITEM_TYPE"],
+    ["durable-continuation-effectful", "EFFECTFUL_HISTORY", undefined]
+  ]) {
+    const output = await runPublicFakeProbe(mode, {
+      maxDurationMs: 12_000,
+      durableContinuationExperiment: true
+    });
+    assert.equal(output.status, "BLOCKED_CODEX_PROTOCOL_LIMITATION", `${mode}:${output.phase}:${output.errorCode}`);
+    assert.equal(output.mode, RECOVERY_MODES.NOT_RESUMABLE, mode);
+    assert.equal(output.answerCount, 0, mode);
+    assert.equal(output.continuationCount, 0, mode);
+    assert.equal(output.durableRecordVerified, true, mode);
+    assert.equal(output.historyClassification, classification, mode);
+    assert.equal(output.historyUnclassifiedReason, reason, mode);
+  }
+  const defaultOutput = await runPublicFakeProbe("durable-continuation", { maxDurationMs: 12_000 });
+  assert.equal(defaultOutput.status, "BLOCKED_CODEX_PROTOCOL_LIMITATION");
+  assert.equal(defaultOutput.mode, RECOVERY_MODES.NOT_RESUMABLE);
+  assert.equal(defaultOutput.answerCount, 0);
+  assert.equal(defaultOutput.continuationCount, 0);
+  assert.equal(defaultOutput.historyClassification, "MISSING_PENDING_INPUT");
+});
+
+test("CLI selects durable continuation only for its explicit experiment flag", async () => {
+  const signals = new EventEmitter();
+  let legacyOptions;
+  const legacyExit = await runProbeCli({
+    argv: ["node", "probe", "--run"],
+    signalSource: signals,
+    writeLine: () => {},
+    runProbe: async (options) => {
+      legacyOptions = options;
+      return { schemaVersion: 1, status: "PASS" };
+    }
+  });
+  assert.equal(legacyExit, 0);
+  assert.equal(Object.hasOwn(legacyOptions, "durableContinuationExperiment"), false);
+
+  let experimentOption;
+  const experimentExit = await runProbeCli({
+    argv: ["node", "probe", "--run-durable-continuation-experiment"],
+    signalSource: signals,
+    writeLine: () => {},
+    runProbe: async (options) => {
+      experimentOption = options.durableContinuationExperiment;
+      return { schemaVersion: 1, status: "EXPERIMENT_PASS" };
+    }
+  });
+  assert.equal(experimentOption, true);
+  assert.equal(experimentExit, 1);
+
+  let aliasInvoked = false;
+  const aliasExit = await runProbeCli({
+    argv: ["node", "probe", "--run-durable-continuation"],
+    signalSource: signals,
+    writeLine: () => {},
+    runProbe: async () => {
+      aliasInvoked = true;
+      return { schemaVersion: 1, status: "PASS" };
+    }
+  });
+  assert.equal(aliasInvoked, false);
+  assert.equal(aliasExit, 1);
+});
+
+test("durable continuation experiment restores one cached pending input from a complete interrupted history", async () => {
+  const output = await runPublicFakeProbe("durable-continuation", {
+    maxDurationMs: 10_000,
+    durableContinuationExperiment: true
+  });
+  assert.equal(output.status, "EXPERIMENT_PASS");
+  assert.equal(output.mode, RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT);
+  assert.equal(output.durableRecordVerified, true);
+  assert.equal(output.sameThread, true);
+  assert.equal(output.matchingPendingInput, false);
+  assert.equal(output.pendingInputCount, 0);
+  assert.equal(output.historyClassification, "MISSING_PENDING_INPUT");
+  assert.equal(output.historySafe, true);
+  assert.equal(output.continuationCount, 1);
+  assert.equal(output.answerCount, 1);
+  assert.equal(output.oldTurnIdSha256, safeExternalIdHash("native-turn"));
+  assert.equal(output.newTurnIdSha256, safeExternalIdHash("continuation-turn"));
+  assert.notEqual(output.oldTurnIdSha256, output.newTurnIdSha256);
+  assert.deepEqual(output.budget.used, { task: 1, restart: 1, answer: 1, continuation: 1 });
+  const serialized = JSON.stringify(output);
+  for (const rawId of ["native-thread", "native-turn", "native-item"]) {
+    assert.equal(serialized.includes(rawId), false);
+  }
 });
 
 test("safe continuation retains confirmed answer and continuation facts after cancellation", async () => {
@@ -2480,6 +2740,17 @@ test("safe continuation retains confirmed answer and continuation facts after ca
   assert.equal(output.continuationCount, 1);
   assert.equal(output.budget.used.answer, 1);
   assert.equal(output.budget.used.continuation, 1);
+});
+
+test("public probe ignores a schema-valid deprecation notice during resume", async () => {
+  const output = await runPublicFakeProbe("continuation-deprecation-notice", { maxDurationMs: 10_000 });
+
+  assert.equal(output.status, "PASS", `${output.phase}:${output.errorCode}`);
+  assert.equal(output.mode, RECOVERY_MODES.SAFE_CONTINUATION);
+  assert.equal(output.answerCount, 1);
+  assert.equal(output.continuationCount, 1);
+  assert.equal(Object.hasOwn(output, "summary"), false);
+  assert.equal(Object.hasOwn(output, "details"), false);
 });
 
 test("controlled task instruction contract names the fixed question and ordered choices", async () => {
@@ -2525,7 +2796,7 @@ test("controlled task instruction contract names the fixed question and ordered 
 test("product permission arguments and environment are fixed and caller additions are rejected", () => {
   const args = buildProductPermissionArguments({
     taskId: "123e4567-e89b-42d3-a456-426614174000",
-    allowedRoot: "/private/owned/allowed-root"
+    allowedRoot: tmpdir()
   });
   assert.equal(args[0], "app-server");
   assert.equal(args.includes("-c"), true);
@@ -2544,6 +2815,12 @@ test("product permission arguments and environment are fixed and caller addition
     `permissions.${selectedProfile}.filesystem`,
     `permissions.${selectedProfile}.network.enabled`
   ]);
+  if (process.platform === "darwin") {
+    const filesystem = args.find((value) => value.startsWith(`permissions.${selectedProfile}.filesystem=`));
+    for (const root of ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]) {
+      assert.ok(filesystem.includes(`"${root}/**"="deny"`));
+    }
+  }
 
   const environment = buildProbeEnvironment({
     codexHome: "/private/owned/codex-home",
@@ -2570,4 +2847,36 @@ test("product permission arguments and environment are fixed and caller addition
     () => buildProbeEnvironment({ codexHome: "/private/owned/codex-home", unexpected: "value" }),
     (error) => error.code === PROBE_ERROR_CODES.INVALID_ENVIRONMENT
   );
+});
+
+test("macOS product permission profile rejects physical temporary path overlap", async () => {
+  if (process.platform !== "darwin") {
+    return;
+  }
+
+  const root = await mkdtemp(join(await realpath(tmpdir()), "permission-profile-root-"));
+  try {
+    const alias = join(root, "temporary-alias");
+    await symlink("/tmp", alias, "dir");
+    for (const allowedRoot of [
+      "/tmp",
+      "/private/tmp",
+      "/var/tmp",
+      "/private/var/tmp",
+      "/private",
+      "/",
+      alias,
+      join(root, "missing")
+    ]) {
+      assert.throws(
+        () => buildProductPermissionArguments({
+          taskId: "123e4567-e89b-42d3-a456-426614174000",
+          allowedRoot
+        }),
+        (error) => error.code === PROBE_ERROR_CODES.INVALID_PERMISSION_PROFILE
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

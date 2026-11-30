@@ -140,6 +140,10 @@ export class InteractiveSession {
     return { ...this.#privatePaths };
   }
 
+  assertOutputSafe(value) {
+    return this.#scan(value);
+  }
+
   get budget() {
     return this.#budget;
   }

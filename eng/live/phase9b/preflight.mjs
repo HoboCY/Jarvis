@@ -12,9 +12,9 @@ const EXPECTED_TOOLCHAIN = Object.freeze({
   dotnetSdk: "10.0.100",
   node: "24.19.0",
   pnpm: "10.24.0",
-  codex: "0.146.0",
+  codex: "0.154.0",
   codexPlatform: "darwin-arm64",
-  codexSha256: "ae1d3ffe6d48aec6a4dc3f50e7eb8e0d11962485a6a9406c5a7012139383da02"
+  codexSha256: "4f85982624b3898c8991cb80c0981b2aa71070e3537046c9a95950318a95afcc"
 });
 const SAFE_VERSION_PATTERN = /^\d{1,4}(?:\.\d{1,4}){0,3}(?:[-+][A-Za-z0-9.-]{1,32})?$/;
 

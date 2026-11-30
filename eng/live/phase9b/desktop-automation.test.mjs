@@ -143,6 +143,54 @@ test("desktop automation output allows only bounded state types and rejects secr
   }
 });
 
+test("delegate IPC observations accept only bounded counters and fixed failure categories", async () => {
+  const testIds = [
+    DESKTOP_AUTOMATION_TEST_IDS.delegateIpcStartCount,
+    DESKTOP_AUTOMATION_TEST_IDS.delegateIpcSuccessCount,
+    DESKTOP_AUTOMATION_TEST_IDS.delegateIpcErrorCount,
+    DESKTOP_AUTOMATION_TEST_IDS.delegateIpcLastErrorCategory
+  ];
+  const values = new Map([
+    [testIds[0], 128],
+    [testIds[1], 1],
+    [testIds[2], 0],
+    [testIds[3], "backend_unavailable"]
+  ]);
+  const driver = createDesktopAutomationDriver({
+    page: {
+      readTestId: async testId => values.get(testId),
+      clickTestId: async () => {}
+    }
+  });
+
+  assert.deepEqual(await driver.run({ action: "read-state", testIds }), {
+    status: "PASS",
+    states: testIds.map(testId => ({ testId, value: values.get(testId) }))
+  });
+  assert.doesNotThrow(() => sanitizeDesktopAutomationOutput({
+    status: "PASS",
+    states: [{ testId: testIds[0], value: "unavailable" }]
+  }));
+  for (const [testId, value] of [
+    [testIds[0], 129],
+    [testIds[1], -1],
+    [testIds[2], "0"],
+    [testIds[3], "Bearer canary-private-error"]
+  ]) {
+    assert.throws(
+      () => sanitizeDesktopAutomationOutput({ status: "PASS", states: [{ testId, value }] }),
+      error => error.code === "INVALID_AUTOMATION_OUTPUT"
+    );
+  }
+
+  values.delete(testIds[0]);
+  await assert.rejects(
+    () => driver.run({ action: "read-state", testIds: [testIds[0]] }),
+    error => error.code === "INVALID_AUTOMATION_OUTPUT"
+      && !error.message.includes("canary-private-error")
+  );
+});
+
 test("desktop automation sanitizes adapter failures without exposing raw messages", async () => {
   const driver = createDesktopAutomationDriver({
     page: {

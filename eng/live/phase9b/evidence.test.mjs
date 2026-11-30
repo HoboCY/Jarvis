@@ -27,7 +27,7 @@ function validEvidence(overrides = {}) {
     finishedAtUtc,
     status: "LIVE_PARTIAL",
     platform: { os: "darwin", arch: "arm64", osVersion: "15.6" },
-    toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+    toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
     provider: {
       electronVersion: "44.0.0",
       realtimeProvider: "AzureOpenAI",
@@ -91,6 +91,46 @@ test("evidence retains only bounded hashes and rejects raw secrets or unknown fi
     }),
     (error) => error.code === "INVALID_EVIDENCE"
   );
+});
+
+test("executionStatus is optional for history, constrained to COMPLETE or STOPPED, and PASS cannot be STOPPED", () => {
+  const historical = validEvidence();
+  assert.equal(Object.hasOwn(historical, "executionStatus"), false);
+  assert.equal(validEvidence({ executionStatus: "STOPPED" }).executionStatus, "STOPPED");
+  assert.equal(validEvidence({
+    status: "PASS",
+    executionStatus: "COMPLETE",
+    scenarios: REQUIRED_SCENARIO_IDS.map((id) => ({
+      id, status: "PASS", startedAtUtc, finishedAtUtc, durationMs: 1
+    })),
+    errors: [],
+    securityRemediation: { status: "RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE" }
+  }).executionStatus, "COMPLETE");
+  for (const executionStatus of ["STOPPED", "UNKNOWN"]) {
+    assert.throws(() => validEvidence({
+      status: "PASS",
+      executionStatus,
+      scenarios: REQUIRED_SCENARIO_IDS.map((id) => ({
+        id, status: "PASS", startedAtUtc, finishedAtUtc, durationMs: 1
+      })),
+      errors: [],
+      securityRemediation: { status: "RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE" }
+    }), (error) => error.code === "INVALID_EVIDENCE");
+  }
+});
+
+test("final native pending-interaction blocker is a bounded evidence category", () => {
+  assert.doesNotThrow(() => validEvidence({
+    scenarios: [{
+      id: "device-node-restart",
+      status: "BLOCKED",
+      startedAtUtc,
+      finishedAtUtc,
+      durationMs: 1,
+      errorCategory: "CODEX_PENDING_INTERACTION_NOT_RESUMABLE"
+    }],
+    errors: [{ category: "CODEX_PENDING_INTERACTION_NOT_RESUMABLE" }]
+  }));
 });
 
 test("generic scenario output is rejected at creation, validation, and writing seams", async () => {

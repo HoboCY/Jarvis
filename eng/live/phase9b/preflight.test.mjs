@@ -11,7 +11,7 @@ const expectedVersions = {
   node: "24.19.0",
   pnpm: "10.24.0",
   codex: {
-    version: "0.146.0",
+    version: "0.154.0",
     platform: "darwin-arm64",
     sha256: ""
   }
@@ -41,7 +41,7 @@ test("offline preflight checks pinned tools and credentials without network acce
       versionsPath,
       codexPath,
       platform: { platform: "darwin", arch: "arm64", osVersion: "15.6" },
-      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
       env: {},
       noProviderCall: true,
       providerProbe: async () => {
@@ -68,7 +68,7 @@ test("preflight refuses an unpinned Codex path without revealing its path", asyn
       homeDirectory: root,
       env: {},
       platform: { platform: "darwin", arch: "arm64", osVersion: "15.6" },
-      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
       codexPath: join(root, "missing-codex"),
       noProviderCall: true
     });
@@ -111,7 +111,7 @@ test("provider probes require every offline gate to pass", async () => {
       versionsPath: join(process.cwd(), "eng", "versions.json"),
       env: {},
       platform: { platform: "darwin", arch: "arm64", osVersion: "15.6" },
-      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
       noProviderCall: false,
       securityRemediationStatus: "RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE",
       providerProbe: async () => {
@@ -156,7 +156,7 @@ test("provider probes stop at the security gate before the caller-owned boundary
       versionsPath: join(process.cwd(), "eng", "versions.json"),
       env: {},
       platform: { platform: "darwin", arch: "arm64", osVersion: "15.6" },
-      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+      toolVersions: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
       noProviderCall: false,
       securityRemediationStatus: "UNVERIFIED",
       providerProbe: async () => {
@@ -191,7 +191,7 @@ test("Codex version probing uses a disposable CODEX_HOME", async () => {
   await writeProbe("dotnet", "printf '%s\\n' '10.0.100'");
   const codexText = await writeProbe(
     "codex",
-    `printf '%s' "$CODEX_HOME" > '${sentinel}'\nprintf '%s\\n' '0.146.0'`
+    `printf '%s' "$CODEX_HOME" > '${sentinel}'\nprintf '%s\\n' '0.154.0'`
   );
   try {
     const previousTmpDir = process.env.TMPDIR;
@@ -204,7 +204,7 @@ test("Codex version probing uses a disposable CODEX_HOME", async () => {
           pnpm: "10.24.0",
           dotnetSdk: "10.0.100",
           codex: {
-            version: "0.146.0",
+            version: "0.154.0",
             sha256: createHash("sha256").update(codexText).digest("hex")
           }
         },
@@ -238,7 +238,7 @@ test("an unpinned Codex binary is hashed before version execution", async () => 
   await mkdir(bin);
   try {
     const codexPath = join(bin, "codex");
-    const untrusted = "#!/bin/sh\nprintf '%s' executed > '" + sentinel + "'\nprintf '%s\\n' 0.146.0\n";
+    const untrusted = "#!/bin/sh\nprintf '%s' executed > '" + sentinel + "'\nprintf '%s\\n' 0.154.0\n";
     await writeFile(codexPath, untrusted, { mode: 0o700 });
     await writeFile(join(bin, "pnpm"), "#!/bin/sh\nprintf '%s\\n' 10.24.0\n", { mode: 0o700 });
     await writeFile(join(bin, "dotnet"), "#!/bin/sh\nprintf '%s\\n' 10.0.100\n", { mode: 0o700 });
@@ -247,7 +247,7 @@ test("an unpinned Codex binary is hashed before version execution", async () => 
         node: process.versions.node,
         pnpm: "10.24.0",
         dotnetSdk: "10.0.100",
-        codex: { version: "0.146.0", sha256: createHash("sha256").update("pinned").digest("hex") }
+        codex: { version: "0.154.0", sha256: createHash("sha256").update("pinned").digest("hex") }
       },
       codexPath,
       env: { PATH: bin },

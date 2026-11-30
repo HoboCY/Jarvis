@@ -461,6 +461,34 @@ test("runtime secret scanning includes only secrets written by this isolation", 
   }
 });
 
+test("the output safety seam rejects a selected fake secret and accepts bounded metadata", async () => {
+  const fixture = await createFixture();
+  let session;
+  try {
+    session = createInteractiveSession({
+      repositoryRoot: fixture.repositoryRoot,
+      homeDirectory: fixture.homeDirectory,
+      baseDirectory: fixture.baseDirectory,
+      desktopAppPath: fixture.desktopAppPath,
+      providerConfig: fixtureProvider,
+      preflightResult: fixturePreflight(),
+      codexPath: process.execPath,
+      apiBinaryPath: process.execPath,
+      deviceNodePath: process.execPath,
+      desktopExecutablePath: process.execPath
+    });
+    assert.equal((await session.prepare()).status, "PREPARED");
+    assert.throws(
+      () => session.assertOutputSafe({ status: "PASS", detail: fixtureProvider.openAi.apiKey }),
+      error => error.code === "SECRET_DETECTED" && error.message === "Known secret detected in runtime output."
+    );
+    assert.equal(session.assertOutputSafe({ status: "PASS", counts: { tasks: 1 } }), false);
+  } finally {
+    await session?.finish?.().catch(() => {});
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("prepare reports blocked credentials without starting a process or making a request", async () => {
   const fixture = await createFixture();
   let loaderCalls = 0;
