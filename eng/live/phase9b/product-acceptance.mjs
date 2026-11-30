@@ -953,7 +953,7 @@ const NORMAL_QUIT_JXA = [
   "const app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);",
   "if(!app)return 'NOT_RUNNING';",
   "if(!app.executableURL||ObjC.unwrap(app.executableURL.path)!==expected)return 'IDENTITY_MISMATCH';",
-  "return app.terminate()?'TERMINATE_REQUESTED':'TERMINATE_REJECTED';",
+  "return app.terminate?'TERMINATE_REQUESTED':'TERMINATE_REJECTED';",
   "}"
 ].join("");
 export async function terminateOwnedDesktopNormally(owned, expectedExecutable, execFileImpl = childExecFile, platform = process.platform) {

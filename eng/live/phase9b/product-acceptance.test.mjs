@@ -1404,7 +1404,18 @@ test("owned Desktop capture tracks only the exact executable and normal quit use
   assert.equal(invocation.file, "/usr/bin/osascript");
   assert.equal(invocation.args[0], "-l");
   assert.equal(invocation.args[1], "JavaScript");
-  assert.equal(invocation.args[3].includes("NSRunningApplication"), true);
+  let quitRequests = 0;
+  const application = {
+    executableURL: { path: executable },
+    get terminate() { quitRequests += 1; return true; }
+  };
+  const run = runInNewContext(invocation.args[3] + ";run", {
+    ObjC: { import() {}, unwrap: (value) => value },
+    $: { NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid) => pid === owned.pid ? application : null } }
+  });
+  assert.equal(run([String(owned.pid), "/Applications/Other.app"]), "IDENTITY_MISMATCH");
+  assert.equal(run([String(owned.pid), executable]), "TERMINATE_REQUESTED");
+  assert.equal(quitRequests, 1);
   assert.equal(invocation.args[4], String(desktopChild.pid));
   assert.equal(invocation.args[5], executable);
   let rejectedCall = false;
