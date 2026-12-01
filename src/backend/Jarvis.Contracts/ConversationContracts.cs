@@ -443,7 +443,8 @@ public sealed record DeviceTaskEventRequest(
     string? CodexThreadId = null,
     string? CodexTurnId = null,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    Guid? ContinuationInputId = null);
 
 public sealed record DeviceTaskEventResponse(
     Guid TaskId,
@@ -536,7 +537,8 @@ public sealed record DeviceTaskUserInputResponse(
     TaskUserInputStatusValue Status,
     IReadOnlyDictionary<string, TaskUserInputAnswer>? Answers = null,
     long? ExpiresAtMs = null,
-    bool RequestIdIsString = true);
+    bool RequestIdIsString = true,
+    Guid? ContinuationInputId = null);
 
 public sealed record NotificationResponse(
     Guid Id,

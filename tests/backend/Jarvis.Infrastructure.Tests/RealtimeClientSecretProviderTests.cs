@@ -11,6 +11,11 @@ namespace Jarvis.Infrastructure.Tests;
 public sealed class RealtimeClientSecretProviderTests
 {
     private static readonly string[] ExpectedToolNames = ["delegate_task", "get_task_status", "cancel_task", "remember_fact"];
+    private static readonly string[] ExpectedDelegateTaskRequired = ["goal", "expectedOutput", "requiredCapabilities", "preferredDeviceId", "sourceMessageIds", "attachmentRefs", "capabilityEnvelope"];
+    private static readonly string[] ExpectedCapabilityEnvelopeRequired = ["readFiles", "writeFiles", "runCommands", "network", "allowedRoots"];
+    private static readonly string[] NullableStringType = ["string", "null"];
+    private static readonly string[] NullableObjectType = ["object", "null"];
+    private static readonly string[] CapabilityFlags = ["readFiles", "writeFiles", "runCommands", "network"];
 
     [Fact]
     public async Task SendsCurrentClientSecretContractWithServerOnlyBearerAndStableSafetyMetadata()
@@ -65,6 +70,40 @@ public sealed class RealtimeClientSecretProviderTests
                 .EnumerateArray()
                 .Select(tool => tool.GetProperty("name").GetString())
                 .ToArray());
+        var delegateTask = session.GetProperty("tools")
+            .EnumerateArray()
+            .Single(tool => tool.GetProperty("name").GetString() == "delegate_task")
+            .GetProperty("parameters");
+        Assert.Equal(
+            ExpectedDelegateTaskRequired,
+            delegateTask.GetProperty("required").EnumerateArray().Select(property => property.GetString()).ToArray());
+        var delegateProperties = delegateTask.GetProperty("properties");
+        Assert.Equal(
+            NullableStringType,
+            delegateProperties.GetProperty("expectedOutput").GetProperty("type").EnumerateArray().Select(type => type.GetString()).ToArray());
+        Assert.Equal(
+            NullableStringType,
+            delegateProperties.GetProperty("preferredDeviceId").GetProperty("type").EnumerateArray().Select(type => type.GetString()).ToArray());
+        Assert.False(delegateTask.GetProperty("additionalProperties").GetBoolean());
+        var capabilityEnvelope = delegateProperties.GetProperty("capabilityEnvelope");
+        Assert.Equal(
+            NullableObjectType,
+            capabilityEnvelope.GetProperty("type").EnumerateArray().Select(type => type.GetString()).ToArray());
+        Assert.Equal(
+            ExpectedCapabilityEnvelopeRequired,
+            capabilityEnvelope.GetProperty("required").EnumerateArray().Select(property => property.GetString()).ToArray());
+        Assert.False(capabilityEnvelope.GetProperty("additionalProperties").GetBoolean());
+        var envelopeProperties = capabilityEnvelope.GetProperty("properties");
+        foreach (var flag in CapabilityFlags)
+        {
+            Assert.Equal("boolean", envelopeProperties.GetProperty(flag).GetProperty("type").GetString());
+        }
+        var allowedRoots = envelopeProperties.GetProperty("allowedRoots");
+        Assert.Equal("array", allowedRoots.GetProperty("type").GetString());
+        Assert.Equal(20, allowedRoots.GetProperty("maxItems").GetInt32());
+        Assert.Equal("string", allowedRoots.GetProperty("items").GetProperty("type").GetString());
+        Assert.Equal(1, allowedRoots.GetProperty("items").GetProperty("minLength").GetInt32());
+        Assert.Equal(4_000, allowedRoots.GetProperty("items").GetProperty("maxLength").GetInt32());
         Assert.Equal("server_vad", session.GetProperty("audio").GetProperty("input").GetProperty("turn_detection").GetProperty("type").GetString());
         Assert.True(session.GetProperty("audio").GetProperty("input").GetProperty("turn_detection").GetProperty("create_response").GetBoolean());
         Assert.True(session.GetProperty("audio").GetProperty("input").GetProperty("turn_detection").GetProperty("interrupt_response").GetBoolean());

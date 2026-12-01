@@ -150,12 +150,16 @@ accepted.
 ## Codex restart protocol probe
 
 `codex-restart-probe.mjs` is a separate, bounded protocol experiment for pinned
-Codex `0.146.0`. Its offline contracts run through
+Codex `0.154.0`. Its offline contracts run through
 `pnpm test:phase9b-live-contract`; they do not authenticate or invoke Codex.
 The real entry requires the resolved security status, passed Desktop/probe
-offline gates, the pinned binary, and newly created owner-only authentication
-metadata supplied as `PHASE9B_CODEX_AUTH_METADATA`. The metadata is claimed
-once and must never refer to an earlier login or runtime.
+offline gates, the pinned binary, and valid owner-only targeted authentication
+metadata supplied as `PHASE9B_CODEX_AUTH_METADATA`. The probe claims that
+metadata once and creates a fresh owner-only runtime using the approved targeted
+Codex home. Cleanup removes only probe-owned resources and preserves that login.
+The 0.154.0 request schema requires boolean `isBlocking`; both `true` and `false`
+continue through the same explicit-answer flow. Final A–J authentication remains
+governed by its separate candidate-bound contract.
 
 Use the reviewed private-capture login and execution controller. It suppresses
 all raw login/App Server output and validates the probe's bounded projection
@@ -244,7 +248,10 @@ eligible source.
 ## Budgets and current acceptance boundary
 
 The hard limits are 12 provider requests, 4 Realtime connections, 2 Realtime
-tool-call attempts, 5 Codex tasks, and 2 retries. The provider preflight count
+tool-call attempts, 5 Codex tasks, and 2 retries for ordinary and targeted runs.
+The frozen A–J matrix allows 6 delegation attempts: C and D each delegate one task,
+E/F/I share one, G delegates one, and H needs two approval tasks. All other limits
+are the same. The provider preflight count
 is seeded explicitly (for example, `PHASE9B_PROVIDER_PREFLIGHT_CALLS=2`) in
 the durable per-run admission ledger. Startup performs a capacity check for
 the packaged Desktop path; it does not reserve requests that have not happened.

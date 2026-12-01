@@ -4357,6 +4357,13 @@
               "null",
               "string"
             ]
+          },
+          "continuationInputId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -4545,6 +4552,13 @@
           "requestIdIsString": {
             "type": "boolean",
             "default": true
+          },
+          "continuationInputId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },

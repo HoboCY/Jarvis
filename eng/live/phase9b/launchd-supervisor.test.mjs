@@ -120,6 +120,9 @@ test("launchd lifecycle uses unique owned labels and removes only its services",
     assert.equal((await stat(join(supervisor.logPaths.api, "stdout.log"))).mode & 0o777, 0o600);
     assert.equal((await stat(join(supervisor.logPaths.api, "stderr.log"))).mode & 0o777, 0o600);
     const apiPlist = await readFile(supervisor.plistPaths.api, "utf8");
+    const devicePlist = await readFile(supervisor.plistPaths.device, "utf8");
+    assert.match(devicePlist, /<key>PATH<\/key>\s*<string>\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/);
+    assert.match(devicePlist, /<key>LANG<\/key>\s*<string>C\.UTF-8<\/string>/);
     assert.match(apiPlist, /<key>WorkingDirectory<\/key>/);
     assert.match(apiPlist, /<key>KeepAlive<\/key>\n\s*<false\/>/);
     assert.match(apiPlist, /<key>Umask<\/key>\n\s*<integer>63<\/integer>/);

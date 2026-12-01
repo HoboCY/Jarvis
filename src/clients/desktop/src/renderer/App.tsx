@@ -19,6 +19,7 @@ import {
   type DesktopRealtimeStatus,
   type DesktopRealtimeWakeState
 } from "./realtime.js";
+import type { DelegateObservation } from "./phase9b-realtime-observation.js";
 import { createBrowserWakeAcknowledgementPlayer } from "./wake-acknowledgement.js";
 import { builtInWakeWord, createSherpaWakeWordDetector } from "./wake-word.js";
 import {
@@ -53,6 +54,7 @@ import {
   DesktopRealtimeActionCycle,
   DesktopActionRunner,
   DesktopLogicalActionAttemptLedger,
+  desktopActionFailureFrom,
   desktopActionMessage,
   projectDesktopNotificationFeedback,
   scrollBehaviorForReducedMotion,
@@ -60,6 +62,7 @@ import {
   TaskInputAttemptLedger,
   type TaskInputAnswers,
   type DesktopActionState,
+  type DesktopActionFailureCode,
   type DesktopNotificationActionStates,
   type DesktopNotificationFeedbackAction
 } from "./control-panel.js";
@@ -125,6 +128,15 @@ type IconName =
   | "send"
   | "settings"
   | "tasks";
+
+type Phase9bDelegateTaskIpcState = Readonly<{
+  conversationId?: string;
+  bindingEpoch?: number;
+  startCount: number;
+  successCount: number;
+  errorCount: number;
+  lastErrorCategory: "unavailable" | "none" | DesktopActionFailureCode;
+}>;
 
 const waveformHeights = [3, 5, 8, 4, 12, 7, 18, 8, 5, 13, 22, 9, 5, 15, 8, 4, 10, 17, 7, 5, 11, 6, 3];
 
@@ -397,7 +409,8 @@ function TaskUserInputForm({
   };
 
   return (
-    <form className="task-input-form" onSubmit={event => {
+    <form className="task-input-form" data-task-id={task.id} data-request-id={pending.requestId}
+      data-request-id-is-string={pending.requestIdIsString} onSubmit={event => {
       event.preventDefault();
       void submit();
     }}>
@@ -671,6 +684,15 @@ export function App() {
   const [actionStates, setActionStates] = useState<Record<string, DesktopActionState>>({});
   const [actionAnnouncement, setActionAnnouncement] = useState("");
   const [backendConnectionState, setBackendConnectionState] = useState("connecting");
+  const [delegateWire, setDelegateWire] = useState<{
+    selection: ConversationSelectionSnapshot; observation: DelegateObservation;
+  }>();
+  const [delegateTaskIpcState, setDelegateTaskIpcState] = useState<Phase9bDelegateTaskIpcState>({
+    startCount: 0,
+    successCount: 0,
+    errorCount: 0,
+    lastErrorCategory: "unavailable"
+  });
   const backendConnection = useRef(initialBackendConnectionState);
   const [diagnostics, setDiagnostics] = useState<DesktopDiagnostics | undefined>();
   const [mobilePairing, setMobilePairing] = useState<MobilePairing | undefined>();
@@ -698,7 +720,7 @@ export function App() {
   conversationCoordinator.current ??= new ConversationSelectionOperationCoordinator();
   activeConversationId.current = conversationRef.current?.id;
   connectGate.current ??= new RealtimeConnectGate();
-  autoConnectGate.current ??= new RealtimeAutoConnectGate(connectGate.current);
+  autoConnectGate.current ??= new RealtimeAutoConnectGate();
   actionRunner.current ??= new DesktopActionRunner({
     onStateChange: state => {
       setActionStates(current => ({ ...current, [state.key]: state }));
@@ -941,7 +963,7 @@ export function App() {
       if (!await restoreConversationForStartup()) {
         return;
       }
-      await runAction("realtime-connect", () => connect()).catch(reason => {
+      await runAction("realtime-connect", () => connectGate.current!.run(connect)).catch(reason => {
         if (!isCancelledDesktopAction(reason)) {
           setError(desktopActionMessage(reason));
         }
@@ -1388,11 +1410,62 @@ export function App() {
             return result;
           },
           delegateTask: async (input, idempotencyKey) => {
-            const result = await window.jarvis.delegateTask({
-              ...input,
-              conversationId,
-              idempotencyKey
-            });
+            const recordDelegateTaskIpc = (
+              outcome: "start" | "success" | "error",
+              lastErrorCategory: DesktopActionFailureCode = "unknown"
+            ): void => {
+              if (!ownsConversation()) {
+                return;
+              }
+              setDelegateTaskIpcState(current => {
+                if (!ownsConversation()) {
+                  return current;
+                }
+                const previous = current.conversationId === conversationId
+                  && current.bindingEpoch === conversationSelection!.bindingEpoch
+                  ? current
+                  : {
+                      conversationId,
+                      bindingEpoch: conversationSelection!.bindingEpoch,
+                      startCount: 0,
+                      successCount: 0,
+                      errorCount: 0,
+                      lastErrorCategory: "none" as const
+                    };
+                return {
+                  ...previous,
+                  startCount: outcome === "start"
+                    ? boundedPhase9bCount(previous.startCount + 1)
+                    : previous.startCount,
+                  successCount: outcome === "success"
+                    ? boundedPhase9bCount(previous.successCount + 1)
+                    : previous.successCount,
+                  errorCount: outcome === "error"
+                    ? boundedPhase9bCount(previous.errorCount + 1)
+                    : previous.errorCount,
+                  lastErrorCategory: outcome === "error" ? lastErrorCategory : previous.lastErrorCategory
+                };
+              });
+            };
+            recordDelegateTaskIpc("start");
+            let result: unknown;
+            try {
+              result = await window.jarvis.delegateTask({
+                ...input,
+                conversationId,
+                idempotencyKey
+              });
+            } catch (reason) {
+              let lastErrorCategory: DesktopActionFailureCode = "unknown";
+              try {
+                lastErrorCategory = desktopActionFailureFrom(reason).code;
+              } catch {
+                // Keep the original IPC rejection and expose only a fixed category.
+              }
+              recordDelegateTaskIpc("error", lastErrorCategory);
+              throw reason;
+            }
+            recordDelegateTaskIpc("success");
             if (ownsConversation()) {
               await refreshFeed(conversationId);
             }
@@ -1433,7 +1506,10 @@ export function App() {
           if (ownsConversation()) {
             setRemoteTrackCount(observation.remoteAudioTrackCount);
           }
-        }
+        },
+        window.jarvisPhase9b ? observation => {
+          if (ownsConversation()) setDelegateWire({ selection: conversationSelection!, observation });
+        } : undefined
       );
       statusController.current = nextController;
       nextController.setWakeAcknowledgementPlayer(createBrowserWakeAcknowledgementPlayer());
@@ -1783,6 +1859,24 @@ export function App() {
   const phase9bTaskStateValue = phase9bTaskState(tasks);
   const phase9bUserInputState = tasks.some(task => task.pendingUserInput) ? "pending" : "ready";
   const phase9bApprovalState = approvals[0]?.status ?? "ready";
+  const delegateObservation = delegateWire && conversationCoordinator.current!.owns(
+    delegateWire.selection, conversation?.id, shutdownStarted.current) ? delegateWire.observation : undefined;
+  const phase9bDelegateTaskIpcState = conversation
+    ? delegateTaskIpcState.conversationId === conversation.id
+      && delegateTaskIpcState.bindingEpoch === conversationCoordinator.current!.capture(conversation.id).bindingEpoch
+      ? delegateTaskIpcState
+      : {
+          startCount: 0,
+          successCount: 0,
+          errorCount: 0,
+          lastErrorCategory: "none" as const
+        }
+    : {
+        startCount: 0,
+        successCount: 0,
+        errorCount: 0,
+        lastErrorCategory: "unavailable" as const
+      };
 
   return (
     <main className="jarvis-shell">
@@ -1800,12 +1894,21 @@ export function App() {
         <span data-testid="phase9b-artifact-count">{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
         <span data-testid="phase9b-artifact-restore-status">{artifactRestoreStatus}</span>
         <span data-testid="phase9b-notification-count">{boundedPhase9bCount(notifications.length)}</span>
+        <span data-testid="phase9b-completed-notification-count">{boundedPhase9bCount(notifications.filter(item => item.type === "task.completed").length)}</span>
         <span data-testid="phase9b-approval-count">{boundedPhase9bCount(approvals.length)}</span>
         <span data-testid="phase9b-device-status">{phase9bDeviceState(device)}</span>
         <span data-testid="phase9b-codex-task-status">{phase9bTaskStateValue}</span>
         <span data-testid="phase9b-user-input-status">{phase9bUserInputState}</span>
         <span data-testid="phase9b-approval-status">{phase9bApprovalState}</span>
         <span data-testid="phase9b-signalr-status">{backendConnectionState}</span>
+        <span data-testid="phase9b-delegate-tool-advertised">{delegateObservation?.delegateToolAdvertised ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-text-response-count">{delegateObservation?.delegateTextResponseCount ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-tool-response-count">{delegateObservation?.delegateToolResponseCount ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-sdk-call-count">{delegateObservation?.delegateSdkCallCount ?? "unavailable"}</span>
+        <span data-testid="phase9b-delegate-ipc-start-count">{phase9bDelegateTaskIpcState.startCount}</span>
+        <span data-testid="phase9b-delegate-ipc-success-count">{phase9bDelegateTaskIpcState.successCount}</span>
+        <span data-testid="phase9b-delegate-ipc-error-count">{phase9bDelegateTaskIpcState.errorCount}</span>
+        <span data-testid="phase9b-delegate-ipc-last-error-category">{phase9bDelegateTaskIpcState.lastErrorCategory}</span>
       </div>
       <aside className="side-rail" aria-label="主要导航">
         <div className="brand-mark" aria-label="Jarvis">J</div>
@@ -2010,7 +2113,7 @@ export function App() {
             </button>
           </form>
           <div className="composer-note">
-            <span>Realtime 与文字共用当前会话</span>
+            <span>输入 /task 和任务描述可委派后台任务</span>
             <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
               停止回答
             </button>

@@ -26,12 +26,21 @@ export const DESKTOP_AUTOMATION_TEST_IDS = Object.freeze({
   artifactCount: "phase9b-artifact-count",
   artifactRestoreStatus: "phase9b-artifact-restore-status",
   notificationCount: "phase9b-notification-count",
+  completedNotificationCount: "phase9b-completed-notification-count",
   approvalCount: "phase9b-approval-count",
   deviceStatus: "phase9b-device-status",
   codexTaskStatus: "phase9b-codex-task-status",
   userInputStatus: "phase9b-user-input-status",
   approvalStatus: "phase9b-approval-status",
   signalrStatus: "phase9b-signalr-status",
+  delegateToolAdvertised: "phase9b-delegate-tool-advertised",
+  delegateTextResponseCount: "phase9b-delegate-text-response-count",
+  delegateToolResponseCount: "phase9b-delegate-tool-response-count",
+  delegateSdkCallCount: "phase9b-delegate-sdk-call-count",
+  delegateIpcStartCount: "phase9b-delegate-ipc-start-count",
+  delegateIpcSuccessCount: "phase9b-delegate-ipc-success-count",
+  delegateIpcErrorCount: "phase9b-delegate-ipc-error-count",
+  delegateIpcLastErrorCategory: "phase9b-delegate-ipc-last-error-category",
   artifactSha256: "phase9b-artifact-sha256"
 });
 
@@ -84,12 +93,21 @@ const TEST_ID_TYPES = new Map([
   [DESKTOP_AUTOMATION_TEST_IDS.artifactCount, "count"],
   [DESKTOP_AUTOMATION_TEST_IDS.artifactRestoreStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.notificationCount, "count"],
+  [DESKTOP_AUTOMATION_TEST_IDS.completedNotificationCount, "count"],
   [DESKTOP_AUTOMATION_TEST_IDS.approvalCount, "count"],
   [DESKTOP_AUTOMATION_TEST_IDS.deviceStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.codexTaskStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.userInputStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.approvalStatus, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.signalrStatus, "enum"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateToolAdvertised, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateTextResponseCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateToolResponseCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateSdkCallCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcStartCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcSuccessCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcErrorCount, "count-or-unavailable"],
+  [DESKTOP_AUTOMATION_TEST_IDS.delegateIpcLastErrorCategory, "enum"],
   [DESKTOP_AUTOMATION_TEST_IDS.artifactSha256, "sha256"]
 ]);
 
@@ -115,6 +133,23 @@ const STATE_ENUMS = new Set([
   "hidden",
   "loading",
   "muted",
+  "invalid_input",
+  "not_found",
+  "not_pending",
+  "forbidden",
+  "unauthorized",
+  "conflict",
+  "cancelled",
+  "already_completed",
+  "unsupported",
+  "not_configured",
+  "network_unavailable",
+  "timeout",
+  "backend_unavailable",
+  "persistence_unavailable",
+  "wake_unavailable",
+  "unknown",
+  "none",
   "offline",
   "online",
   "paused",
@@ -491,6 +526,10 @@ function sanitizeState(value) {
     throw automationError("INVALID_AUTOMATION_OUTPUT");
   }
   if (type === "count" && !isBoundedCount(value.value)) {
+    throw automationError("INVALID_AUTOMATION_OUTPUT");
+  }
+  if (type === "count-or-unavailable"
+      && value.value !== "unavailable" && !isBoundedCount(value.value)) {
     throw automationError("INVALID_AUTOMATION_OUTPUT");
   }
   if (type === "uuid" && !UUID_PATTERN.test(value.value ?? "")) {

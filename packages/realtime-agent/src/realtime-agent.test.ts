@@ -37,33 +37,50 @@ test("passes the complete backend context into the SDK session instructions", as
   assert.equal(config.instructions, instructions);
 });
 
-test("persists typed input before interrupting and sending text-only events on the same SDK session", async () => {
+test("persists each typed turn and selects delegate_task only for explicit /task commands on that session", async () => {
   const transport = new ScriptedRealtimeTransport();
   const session = new RealtimeSession(createRealtimeAgent("test instructions"), {
     transport,
     model: "gpt-4o-realtime-preview"
   });
-  const order: string[] = [];
-
-  await transport.runScenario({
-    scenario: async ({ expectCall }) => {
-      await expectCall("interrupt");
-      await expectCall("sendEvent", call => {
-        assert.equal(call.event.type, "conversation.item.create");
-      });
-      await expectCall("sendEvent", call => {
-        assert.deepEqual(call.event, createTextOnlyResponseEvent());
-      });
-    },
-    exercise: () => sendTypedMessage(
-      session,
-      "继续分析",
-      async text => {
-        order.push(`persist:${text}`);
-      })
-  });
-
-  assert.deepEqual(order, ["persist:继续分析"]);
+  const taskChoice = { type: "function", name: "delegate_task" };
+  const turns = [
+    { text: "/task 检查第一个文件", choice: taskChoice },
+    { text: "/task 检查第二个文件", choice: taskChoice },
+    { text: "继续分析" },
+    { text: "/tasks list" },
+    { text: "如何使用 /task 检查文件" },
+    { text: "/task" }
+  ];
+  for (const { text, choice } of turns) {
+    const before = transport.calls.length;
+    let persisted: string | undefined;
+    await transport.runScenario({
+      exercise: () => sendTypedMessage(session, ` ${text} `, async saved => {
+        persisted = saved;
+        assert.equal(transport.calls.length, before);
+      }),
+      scenario: async ({ expectCall }) => {
+        await expectCall("interrupt");
+        const { event: item } = await expectCall("sendEvent");
+        assert.deepEqual(item, {
+          type: "conversation.item.create",
+          item: { type: "message", role: "user", content: [{ type: "input_text", text }] }
+        });
+        const { event: response } = await expectCall("sendEvent");
+        assert.deepEqual(response, {
+          type: "response.create",
+          response: { output_modalities: ["text"], ...(choice && { tool_choice: choice }) }
+        });
+      }
+    });
+    assert.equal(persisted, text);
+  }
+  const beforeFailure = transport.calls.length;
+  await assert.rejects(() => sendTypedMessage(session, "/task 保存失败", async () => {
+    throw new Error("persist failed");
+  }), /persist failed/);
+  assert.equal(transport.calls.length, beforeFailure);
   transport.assertComplete();
 });
 

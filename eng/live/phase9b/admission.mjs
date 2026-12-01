@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { lstat, readFile, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { DEFAULT_BUDGETS } from "./budgets.mjs";
+import { boundedBudgetLimits, DEFAULT_BUDGETS } from "./budgets.mjs";
 import { writePrivateJson } from "./isolation.mjs";
 
 const SCHEMA_VERSION = 1;
@@ -28,6 +28,7 @@ export async function createAdmissionServer({
   root,
   runId,
   limits = {},
+  finalAcceptance = false,
   initialUsed = {},
   token,
   port = 0,
@@ -37,7 +38,9 @@ export async function createAdmissionServer({
     throw admissionError("ADMISSION_INVALID");
   }
   const safeRoot = await assertOwnedAdmissionRoot(root, runId);
-  const normalizedLimits = normalizeLimits(limits);
+  let normalizedLimits;
+  try { normalizedLimits = boundedBudgetLimits(limits, finalAcceptance); }
+  catch { throw admissionError("ADMISSION_INVALID"); }
   const normalizedInitialUsed = normalizeInitialUsed(initialUsed, normalizedLimits);
   const paths = {
     directory: join(safeRoot, "runtime", "admission"),
@@ -138,7 +141,7 @@ export async function createAdmissionServer({
         throw admissionError("ADMISSION_UNAVAILABLE");
       }
       await assertOwnedAdmissionRoot(safeRoot, runId);
-      return snapshotLedger(await readLedger(paths.ledger, runId));
+      return snapshotLedger(await readLedger(paths.ledger, runId, normalizedLimits));
     },
     getFatalCategory() {
       return fatalCategory;
@@ -175,7 +178,7 @@ export async function createAdmissionServer({
         if (fatalCategory !== undefined) {
           throw admissionError(fatalCategory);
         }
-        const ledger = await readLedger(paths.ledger, runId);
+        const ledger = await readLedger(paths.ledger, runId, normalizedLimits);
         const existing = ledger.requests.find(item => item.requestKey === input.requestKey);
         if (existing !== undefined) {
           if (existing.kind !== input.kind || existing.logicalId !== input.logicalId || existing.amount !== input.amount) {
@@ -211,7 +214,7 @@ export async function createAdmissionServer({
           requests: [...ledger.requests, entry]
         };
         await writePrivateJson(safeRoot, "runtime/admission/ledger.json", next);
-        const readback = await readLedger(paths.ledger, runId);
+        const readback = await readLedger(paths.ledger, runId, normalizedLimits);
         const persisted = readback.requests.find(item => item.reservationId === entry.reservationId);
         if (persisted === undefined) {
           throw admissionError("ADMISSION_INTEGRITY");
@@ -369,7 +372,7 @@ function normalizeInitialUsed(values, limits) {
   return result;
 }
 
-async function readLedger(path, runId) {
+async function readLedger(path, runId, expectedLimits) {
   const metadata = await lstat(path).catch(() => null);
   if (metadata === null || metadata.isSymbolicLink() || !metadata.isFile()
       || (metadata.mode & 0o777) !== OWNER_FILE_MODE || metadata.size > MAX_LEDGER_BYTES) {
@@ -381,7 +384,7 @@ async function readLedger(path, runId) {
   } catch {
     throw admissionError("ADMISSION_INTEGRITY");
   }
-  assertLedgerShape(value, runId);
+  assertLedgerShape(value, runId, expectedLimits);
   return value;
 }
 
@@ -485,14 +488,17 @@ function assertDescriptorShape(value) {
   }
 }
 
-function assertLedgerShape(value, runId) {
+function assertLedgerShape(value, runId, expectedLimits) {
   if (value === null || typeof value !== "object" || Array.isArray(value)
       || Object.keys(value).sort().join(",") !== "limits,requests,runId,schemaVersion,used"
       || value.schemaVersion !== SCHEMA_VERSION || value.runId !== runId) {
     throw admissionError("ADMISSION_INTEGRITY");
   }
-  assertCounterRecord(value.limits, false);
-  assertCounterRecord(value.used, true);
+  assertCounterRecord(value.limits);
+  assertCounterRecord(value.used);
+  if (ADMISSION_KINDS.some(kind => value.limits[kind] !== expectedLimits[kind] || value.used[kind] > expectedLimits[kind])) {
+    throw admissionError("ADMISSION_INTEGRITY");
+  }
   if (!Array.isArray(value.requests) || value.requests.length > 1000) {
     throw admissionError("ADMISSION_INTEGRITY");
   }
@@ -509,27 +515,12 @@ function assertLedgerShape(value, runId) {
   }
 }
 
-function assertCounterRecord(value, limits) {
+function assertCounterRecord(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)
       || Object.keys(value).sort().join(",") !== ADMISSION_KINDS.slice().sort().join(",")
-      || ADMISSION_KINDS.some(kind => !Number.isSafeInteger(value[kind]) || value[kind] < 0
-        || limits && value[kind] > DEFAULT_BUDGETS[kind])) {
+      || ADMISSION_KINDS.some(kind => !Number.isSafeInteger(value[kind]) || value[kind] < 0)) {
     throw admissionError("ADMISSION_INTEGRITY");
   }
-}
-
-function normalizeLimits(overrides) {
-  if (overrides === null || typeof overrides !== "object" || Array.isArray(overrides)) {
-    throw admissionError("ADMISSION_INVALID");
-  }
-  const result = { ...DEFAULT_BUDGETS };
-  for (const [kind, value] of Object.entries(overrides)) {
-    if (!ADMISSION_KINDS.includes(kind) || !Number.isSafeInteger(value) || value < 0 || value > DEFAULT_BUDGETS[kind]) {
-      throw admissionError("ADMISSION_INVALID");
-    }
-    result[kind] = value;
-  }
-  return result;
 }
 
 async function assertOwnedAdmissionRoot(root, runId) {

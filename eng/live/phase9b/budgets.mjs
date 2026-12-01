@@ -6,6 +6,8 @@ export const DEFAULT_BUDGETS = Object.freeze({
   retries: 2
 });
 
+export const FINAL_ACCEPTANCE_BUDGETS = Object.freeze({ ...DEFAULT_BUDGETS, delegationAttempts: 6 });
+
 export class BudgetExceededError extends Error {
   constructor(kind, limit) {
     super("BUDGET_EXHAUSTED");
@@ -24,16 +26,23 @@ export class TimeoutError extends Error {
   }
 }
 
-export function createBudgetTracker(overrides = {}) {
+export function boundedBudgetLimits(overrides = {}, finalAcceptance = false) {
+  if (overrides === null || typeof overrides !== "object" || Array.isArray(overrides)) throw new RangeError("Invalid hard budget.");
+  const maximum = finalAcceptance === true ? FINAL_ACCEPTANCE_BUDGETS : DEFAULT_BUDGETS;
   const limits = { ...DEFAULT_BUDGETS };
   for (const [kind, value] of Object.entries(overrides)) {
     assertBudgetKind(kind);
-    if (!Number.isSafeInteger(value) || value < 0 || value > DEFAULT_BUDGETS[kind]) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > maximum[kind]) {
       throw new RangeError("Invalid hard budget.");
     }
     limits[kind] = value;
   }
 
+  return limits;
+}
+
+export function createBudgetTracker(overrides = {}, finalAcceptance = false) {
+  const limits = boundedBudgetLimits(overrides, finalAcceptance);
   const used = Object.fromEntries(Object.keys(DEFAULT_BUDGETS).map((kind) => [kind, 0]));
 
   return Object.freeze({

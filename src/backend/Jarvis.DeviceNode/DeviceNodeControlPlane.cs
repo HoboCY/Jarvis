@@ -205,7 +205,7 @@ public static class CodexHomeValidator
         return false;
     }
 
-    private static string ResolveExistingPath(string fullPath)
+    internal static string ResolveExistingPath(string fullPath)
     {
         var root = Path.GetPathRoot(fullPath)
             ?? throw new ArgumentException("CodexHome must have a filesystem root.", nameof(fullPath));
@@ -230,7 +230,7 @@ public static class CodexHomeValidator
         return TrimTrailingSeparators(Path.GetFullPath(current));
     }
 
-    private static bool IsSameOrDescendant(string path, string basePath, StringComparison comparison)
+    internal static bool IsSameOrDescendant(string path, string basePath, StringComparison comparison)
     {
         var normalizedPath = TrimTrailingSeparators(Path.GetFullPath(path));
         var normalizedBase = TrimTrailingSeparators(Path.GetFullPath(basePath));

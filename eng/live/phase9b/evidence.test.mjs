@@ -27,7 +27,7 @@ function validEvidence(overrides = {}) {
     finishedAtUtc,
     status: "LIVE_PARTIAL",
     platform: { os: "darwin", arch: "arm64", osVersion: "15.6" },
-    toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.146.0" },
+    toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
     provider: {
       electronVersion: "44.9.1",
       realtimeProvider: "AzureOpenAI",
@@ -91,6 +91,60 @@ test("evidence retains only bounded hashes and rejects raw secrets or unknown fi
     }),
     (error) => error.code === "INVALID_EVIDENCE"
   );
+});
+
+test("executionStatus is optional for history, constrained to COMPLETE or STOPPED, and PASS cannot be STOPPED", () => {
+  const historical = validEvidence();
+  assert.equal(Object.hasOwn(historical, "executionStatus"), false);
+  assert.equal(validEvidence({ executionStatus: "STOPPED" }).executionStatus, "STOPPED");
+  assert.equal(validEvidence({
+    status: "PASS",
+    executionStatus: "COMPLETE",
+    scenarios: REQUIRED_SCENARIO_IDS.map((id) => ({
+      id, status: "PASS", startedAtUtc, finishedAtUtc, durationMs: 1
+    })),
+    errors: [],
+    securityRemediation: { status: "RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE" }
+  }).executionStatus, "COMPLETE");
+  for (const executionStatus of ["STOPPED", "UNKNOWN"]) {
+    assert.throws(() => validEvidence({
+      status: "PASS",
+      executionStatus,
+      scenarios: REQUIRED_SCENARIO_IDS.map((id) => ({
+        id, status: "PASS", startedAtUtc, finishedAtUtc, durationMs: 1
+      })),
+      errors: [],
+      securityRemediation: { status: "RESOLVED_NO_REUSABLE_CREDENTIAL_EXPOSURE" }
+    }), (error) => error.code === "INVALID_EVIDENCE");
+  }
+});
+
+test("the higher delegation limit applies only to a final A–J evidence bundle", () => {
+  const original = validEvidence();
+  const budgets = { limits: { ...original.budgets.limits, delegationAttempts: 6 },
+    used: { ...original.budgets.used, delegationAttempts: 6 } };
+  const scenarios = REQUIRED_SCENARIO_IDS.map(id => ({ ...original.scenarios[0], id }));
+  assert.doesNotThrow(() => validEvidence({ budgets, scenarios, executionStatus: "STOPPED" }));
+  for (const input of [{ budgets }, { budgets, scenarios }, { budgets, executionStatus: "STOPPED" },
+    { budgets, scenarios: [...scenarios.slice(1), scenarios[1]], executionStatus: "COMPLETE" }]) {
+    assert.throws(() => validEvidence(input), { code: "INVALID_EVIDENCE" });
+  }
+  assert.throws(() => validEvidence({ budgets: { ...budgets, used: { ...budgets.used, delegationAttempts: 7 } },
+    scenarios, executionStatus: "STOPPED" }), { code: "INVALID_EVIDENCE" });
+});
+
+test("final native pending-interaction blocker is a bounded evidence category", () => {
+  assert.doesNotThrow(() => validEvidence({
+    scenarios: [{
+      id: "device-node-restart",
+      status: "BLOCKED",
+      startedAtUtc,
+      finishedAtUtc,
+      durationMs: 1,
+      errorCategory: "CODEX_PENDING_INTERACTION_NOT_RESUMABLE"
+    }],
+    errors: [{ category: "CODEX_PENDING_INTERACTION_NOT_RESUMABLE" }]
+  }));
 });
 
 test("generic scenario output is rejected at creation, validation, and writing seams", async () => {
@@ -239,7 +293,7 @@ test("security remediation is explicit and unresolved security cannot be represe
 });
 
 test("evidence accepts RFC 9562 version 7 Jarvis identifiers", () => {
-  assert.doesNotThrow(() => validateEvidence(validEvidence({
+  const evidence = validEvidence({
     scenarios: [{
       id: "realtime",
       status: "PASS",
@@ -250,11 +304,15 @@ test("evidence accepts RFC 9562 version 7 Jarvis identifiers", () => {
         jarvisConversationId: "0199f1b8-1234-7abc-8def-0123456789ab",
         jarvisRealtimeSessionId: "0199f1b8-1235-7abc-8def-0123456789ab",
         jarvisTaskId: "0199f1b8-1236-7abc-8def-0123456789ab",
+        jarvisExecutionId: "0199f1b8-1239-7abc-8def-0123456789ab",
         jarvisNotificationId: "0199f1b8-1237-7abc-8def-0123456789ab",
         jarvisApprovalId: "0199f1b8-1238-7abc-8def-0123456789ab"
       }
     }]
-  })));
+  });
+  assert.doesNotThrow(() => validateEvidence(evidence));
+  evidence.scenarios[0].ids.jarvisExecutionId = "external-execution";
+  assert.throws(() => validateEvidence(evidence), { code: "INVALID_EVIDENCE" });
 });
 
 test("evidence accepts a bounded Codex auth block and hashed thread and turn ids", () => {

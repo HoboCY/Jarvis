@@ -1,6 +1,16 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { projectPhase9bRealtimeConnection } from "./phase9b-realtime-observation.js";
+import { classifyDelegateResponse, projectPhase9bRealtimeConnection } from "./phase9b-realtime-observation.js";
+
+test("delegate response observation distinguishes actual text and function output without reading either payload", () => {
+  const item = { type: "function_call", name: "delegate_task", get arguments() { throw new Error("private"); } };
+  const part = { type: "output_text", get text() { throw new Error("private"); } };
+  assert.equal(classifyDelegateResponse([{ type: "message", content: [part] }]), "text");
+  assert.equal(classifyDelegateResponse([{ type: "message", content: [part] }, item]), "delegate");
+  assert.equal(classifyDelegateResponse([{ type: "function_call", name: "get_task_status" }]), undefined);
+  assert.equal(classifyDelegateResponse([{ type: "message", content: [] }]), undefined);
+  assert.equal(classifyDelegateResponse(undefined), undefined);
+});
 
 test("connection observation counts live remote audio receivers without reading track or session contents", () => {
   const connection = {

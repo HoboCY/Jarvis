@@ -76,6 +76,24 @@ export function createInteractiveSession(options = {}) {
   return new InteractiveSession(options);
 }
 
+export async function retainedCodexHome(metadataPath, { finalCandidateSha, homeDirectory = homedir(), repositoryRoot }) {
+  const auth = await verifyAuthMetadata(metadataPath, { finalCandidateSha });
+  if (finalCandidateSha === undefined ? !auth.reusableTargetedAuth : !auth.reusableFinalAuth) {
+    throw safeError("UNSAFE_CODEX_HOME", "Authentication retention is required.");
+  }
+  const managedRoot = join(homeDirectory, "Library", "Application Support", "JarvisPhase9B");
+  if (dirname(auth.runtimeRoot) === managedRoot) {
+    // This verified login is retained. Only the separate per-run temporary root is ever removed.
+    const owner = await lstat(managedRoot);
+    if (!owner.isDirectory() || owner.uid !== process.getuid?.() || (owner.mode & 0o777) !== 0o700) {
+      throw safeError("UNSAFE_CODEX_HOME", "Retained authentication storage is not private.");
+    }
+  } else {
+    await assertSafeTempRoot(auth.codexHome, { repositoryRoot, homeDirectory });
+  }
+  return auth.codexHome;
+}
+
 export class InteractiveSession {
   #options;
   #isolation;
@@ -140,6 +158,10 @@ export class InteractiveSession {
     return { ...this.#privatePaths };
   }
 
+  assertOutputSafe(value) {
+    return this.#scan(value);
+  }
+
   get budget() {
     return this.#budget;
   }
@@ -180,7 +202,9 @@ export class InteractiveSession {
         || (options.userSecretsPath !== undefined && !isAbsolute(options.userSecretsPath))) {
         throw safeError("INVALID_PROVIDER_CONFIG", "An absolute private provider source is required.");
       }
-      this.#budget = createBudgetTracker(options.budgetOptions);
+      const finalAcceptance = options.finalAcceptance === true && options.finalAuthMetadataPath !== undefined
+        && isAbsolute(options.artifactBindingPath ?? "");
+      this.#budget = createBudgetTracker(options.budgetOptions, finalAcceptance);
       this.#preflight = options.preflightResult ?? await runPreflight({
         repositoryRoot: options.repositoryRoot ?? process.cwd(),
         homeDirectory: options.homeDirectory ?? homedir(),
@@ -213,14 +237,12 @@ export class InteractiveSession {
             || finalAuth && !/^[a-f0-9]{40}$/.test(options.finalCandidateSha ?? "")) {
           throw safeError("UNSAFE_CODEX_HOME", "Authentication source is ambiguous.");
         }
-        const authentication = await verifyAuthMetadata(
-          options.finalAuthMetadataPath ?? options.targetedAuthMetadataPath,
-          finalAuth ? { finalCandidateSha: options.finalCandidateSha } : {});
-        if (finalAuth ? authentication.reusableFinalAuth !== true : authentication.reusableTargetedAuth !== true) {
-          throw safeError("UNSAFE_CODEX_HOME", "Authentication retention is required.");
-        }
-        await assertSafeTempRoot(authentication.codexHome, { repositoryRoot: this.#isolation.root });
-        this.#isolation.runtimeEnvironment.CODEX_HOME = authentication.codexHome;
+        this.#isolation.runtimeEnvironment.CODEX_HOME = await retainedCodexHome(
+          options.finalAuthMetadataPath ?? options.targetedAuthMetadataPath, {
+            finalCandidateSha: finalAuth ? options.finalCandidateSha : undefined,
+            homeDirectory: options.homeDirectory ?? homedir(),
+            repositoryRoot: this.#isolation.root
+          });
       } else if (options.externalCodexHome !== undefined) {
         await adoptExternalCodexHome(options.externalCodexHome, this.#isolation, {
           allowedBinaryPath: options.codexPath ?? process.env.PHASE9B_CODEX_PATH
@@ -239,6 +261,7 @@ export class InteractiveSession {
         runId: this.#isolation.runId,
         initialUsed: { providerRequests: this.#providerPreflightCalls },
         limits: this.#budget.snapshot().limits,
+        finalAcceptance,
         onFatal: (category) => this.#handleAdmissionFatal(category)
       });
       this.#privatePaths.admissionDescriptorPath = this.#admission.descriptorPath;

@@ -390,18 +390,21 @@ for (const authenticationKind of ["targeted", "final"]) {
     const roots = [];
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        const finalAcceptance = authenticationKind === "final" && attempt === 0;
         const session = createInteractiveSession({ repositoryRoot: fixture.repositoryRoot,
           homeDirectory: fixture.homeDirectory, baseDirectory: fixture.baseDirectory,
           desktopAppPath: fixture.desktopAppPath, providerConfig: fixtureProvider,
           preflightResult: fixturePreflight(),
           ...(authenticationKind === "final"
-            ? { finalAuthMetadataPath: metadataPath, finalCandidateSha }
+            ? { finalAuthMetadataPath: metadataPath, finalCandidateSha, artifactBindingPath: join(authRoot, "binding.json"),
+              finalAcceptance, budgetOptions: finalAcceptance ? { delegationAttempts: 6 } : {} }
             : { targetedAuthMetadataPath: metadataPath }),
           codexPath: join(fixture.root, "missing-controlled-executable") });
         try {
           assert.equal((await session.prepare()).status, "PREPARED");
           roots.push(session.isolation.root);
           assert.equal(session.isolation.runtimeEnvironment.CODEX_HOME, codexHome);
+          assert.equal(session.budget.snapshot().limits.delegationAttempts, finalAcceptance ? 6 : 2);
           const device = JSON.parse(await readFile(session.privatePaths.deviceConfigPath, "utf8"));
           assert.equal(device.DeviceNode.CodexHome, codexHome);
           await assert.rejects(session.start(), error => error.code === "CODEX_PATH_REQUIRED");
@@ -457,6 +460,34 @@ test("runtime secret scanning includes only secrets written by this isolation", 
     assert.equal(observedSecretValues.includes(session.isolation.safetyIdentifierSalt), true);
     await session.finish();
   } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("the output safety seam rejects a selected fake secret and accepts bounded metadata", async () => {
+  const fixture = await createFixture();
+  let session;
+  try {
+    session = createInteractiveSession({
+      repositoryRoot: fixture.repositoryRoot,
+      homeDirectory: fixture.homeDirectory,
+      baseDirectory: fixture.baseDirectory,
+      desktopAppPath: fixture.desktopAppPath,
+      providerConfig: fixtureProvider,
+      preflightResult: fixturePreflight(),
+      codexPath: process.execPath,
+      apiBinaryPath: process.execPath,
+      deviceNodePath: process.execPath,
+      desktopExecutablePath: process.execPath
+    });
+    assert.equal((await session.prepare()).status, "PREPARED");
+    assert.throws(
+      () => session.assertOutputSafe({ status: "PASS", detail: fixtureProvider.openAi.apiKey }),
+      error => error.code === "SECRET_DETECTED" && error.message === "Known secret detected in runtime output."
+    );
+    assert.equal(session.assertOutputSafe({ status: "PASS", counts: { tasks: 1 } }), false);
+  } finally {
+    await session?.finish?.().catch(() => {});
     await rm(fixture.root, { recursive: true, force: true });
   }
 });

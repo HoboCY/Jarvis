@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { open, chmod, lstat, mkdir, mkdtemp, unlink } from "node:fs/promises";
-import { constants as fsConstants, createReadStream } from "node:fs";
+import { constants as fsConstants, createReadStream, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,8 +25,8 @@ export const CODEX_APP_SERVER_METHODS = Object.freeze({
 });
 
 export const PINNED_CODEX = Object.freeze({
-  version: "0.146.0",
-  sha256: "ae1d3ffe6d48aec6a4dc3f50e7eb8e0d11962485a6a9406c5a7012139383da02"
+  version: "0.154.0",
+  sha256: "4f85982624b3898c8991cb80c0981b2aa71070e3537046c9a95950318a95afcc"
 });
 
 export const PROBE_LIMITS = Object.freeze({
@@ -39,6 +39,7 @@ export const PROBE_LIMITS = Object.freeze({
 export const RECOVERY_MODES = Object.freeze({
   REISSUED_REQUEST: "REISSUED_REQUEST",
   SAFE_CONTINUATION: "SAFE_CONTINUATION",
+  DURABLE_CONTINUATION_EXPERIMENT: "DURABLE_CONTINUATION_EXPERIMENT",
   NOT_RESUMABLE: "NOT_RESUMABLE"
 });
 
@@ -76,6 +77,7 @@ export const PROBE_ERROR_CODES = Object.freeze({
 
 const STATUS_VALUES = new Set([
   "PASS",
+  "EXPERIMENT_PASS",
   "FAIL",
   "UNVERIFIED",
   "BLOCKED_CODEX_PROTOCOL_LIMITATION",
@@ -86,10 +88,22 @@ const ERROR_VALUES = new Set(Object.values(PROBE_ERROR_CODES));
 const MODE_VALUES = new Set(Object.values(RECOVERY_MODES));
 const REQUEST_METHOD_VALUES = new Set([CODEX_APP_SERVER_METHODS.requestUserInput]);
 const HISTORY_STATUS_VALUES = new Set(["inProgress", "completed", "failed", "interrupted", "pending"]);
+const HISTORY_UNCLASSIFIED_REASON_VALUES = new Set([
+  "TURN_COUNT",
+  "TURN_INTERRUPTED",
+  "TURN_NOT_INTERRUPTED",
+  "TURN_COMPLETED",
+  "TURN_FAILED",
+  "TURN_STATUS_UNKNOWN",
+  "ITEMS_MISSING",
+  "ITEMS_VIEW_INCOMPLETE",
+  "ITEM_SHAPE",
+  "UNKNOWN_ITEM_TYPE"
+]);
 const NATIVE_TURN_STATUS_VALUES = new Set(["inProgress", "completed", "failed", "interrupted"]);
 const INTERNAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
-// Fixed 0.146.0 schema names only; never serialize arbitrary incoming method text.
+// Fixed 0.154.0 schema names only; never serialize arbitrary incoming method text.
 const PROTOCOL_DIAGNOSTIC_METHODS = new Set([
   "UNKNOWN",
   "account/chatgptAuthTokens/refresh",
@@ -99,6 +113,7 @@ const PROTOCOL_DIAGNOSTIC_METHODS = new Set([
   "app/list/updated",
   "applyPatchApproval",
   "attestation/generate",
+  "autoApprovalReview/strictReviewRequired",
   "command/exec/outputDelta",
   "configWarning",
   "deprecationNotice",
@@ -132,13 +147,17 @@ const PROTOCOL_DIAGNOSTIC_METHODS = new Set([
   "item/tool/call",
   "item/tool/requestUserInput",
   "mcpServer/elicitation/request",
+  "mcpServer/event/stream/notification",
   "mcpServer/oauthLogin/completed",
   "mcpServer/startupStatus/updated",
   "model/rerouted",
   "model/safetyBuffering/updated",
   "model/verification",
+  "modelProvider/authRecoveryCompleted",
+  "modelProvider/authRecoveryStarted",
   "process/exited",
   "process/outputDelta",
+  "project/changed",
   "remoteControl/status/changed",
   "serverRequest/resolved",
   "skills/changed",
@@ -151,14 +170,20 @@ const PROTOCOL_DIAGNOSTIC_METHODS = new Set([
   "thread/goal/cleared",
   "thread/goal/updated",
   "thread/name/updated",
+  "thread/project/updated",
+  "thread/queue/changed",
   "thread/realtime/closed",
   "thread/realtime/error",
+  "thread/realtime/item/completed",
+  "thread/realtime/item/started",
+  "thread/realtime/item/transcript/delta",
   "thread/realtime/itemAdded",
   "thread/realtime/outputAudio/delta",
   "thread/realtime/sdp",
   "thread/realtime/started",
   "thread/realtime/transcript/delta",
   "thread/realtime/transcript/done",
+  "thread/reverted",
   "thread/settings/updated",
   "thread/started",
   "thread/status/changed",
@@ -297,6 +322,7 @@ export function projectProbeOutput(value) {
     "effectful",
     "unclassified",
     "historySafe",
+    "durableRecordVerified",
     "responseAccepted",
     "turnCompletionObserved",
     "resolvedObserved",
@@ -305,6 +331,7 @@ export function projectProbeOutput(value) {
     "secondInvocationBlocked",
     "unseenRequestDisposition",
     "historyClassification",
+    "historyUnclassifiedReason",
     "cleanup",
     "streams",
     "budget"
@@ -332,7 +359,7 @@ export function projectProbeOutput(value) {
     output.errorCode = value.errorCode;
   }
   if (value.rejectedMessage !== undefined) {
-    if (value.status === "PASS") {
+    if (value.status === "PASS" || value.status === "EXPERIMENT_PASS") {
       throw probeError(PROBE_ERROR_CODES.OUTPUT_REJECTED);
     }
     const rejected = value.rejectedMessage;
@@ -385,6 +412,7 @@ export function projectProbeOutput(value) {
     "effectful",
     "unclassified",
     "historySafe",
+    "durableRecordVerified",
     "responseAccepted",
     "turnCompletionObserved",
     "resolvedObserved",
@@ -429,6 +457,13 @@ export function projectProbeOutput(value) {
       "UNCLASSIFIED_HISTORY"
     ]));
     output.historyClassification = value.historyClassification;
+  }
+  if (value.historyUnclassifiedReason !== undefined) {
+    if (value.historyClassification !== "UNCLASSIFIED_HISTORY") {
+      throw probeError(PROBE_ERROR_CODES.OUTPUT_REJECTED);
+    }
+    assertEnum(value.historyUnclassifiedReason, HISTORY_UNCLASSIFIED_REASON_VALUES);
+    output.historyUnclassifiedReason = value.historyUnclassifiedReason;
   }
   if (value.cleanup !== undefined) {
     output.cleanup = projectCleanup(value.cleanup);
@@ -713,6 +748,7 @@ export function classifyThreadHistory(response, pendingIdentity) {
     result.pendingInputCount = 0;
     result.unclassified = true;
     result.historyClassification = "UNCLASSIFIED_HISTORY";
+    result.historyUnclassifiedReason = "TURN_COUNT";
     return result;
   }
   const matchingTurns = thread.turns.filter((turn) => isPlainObject(turn) && turn.id === pendingIdentity.turnId);
@@ -723,20 +759,37 @@ export function classifyThreadHistory(response, pendingIdentity) {
     return result;
   }
   const turn = matchingTurns[0];
-  if (!HISTORY_STATUS_VALUES.has(turn.status) || turn.status !== "inProgress" || !Array.isArray(turn.items)) {
+  if (!HISTORY_STATUS_VALUES.has(turn.status)
+      || (turn.status !== "inProgress" && turn.status !== "interrupted")) {
     result.unclassified = true;
     result.historyClassification = "UNCLASSIFIED_HISTORY";
+    result.historyUnclassifiedReason = turn.status === "interrupted"
+      ? "TURN_INTERRUPTED"
+      : turn.status === "completed"
+        ? "TURN_COMPLETED"
+        : turn.status === "failed"
+          ? "TURN_FAILED"
+          : "TURN_STATUS_UNKNOWN";
+    return result;
+  }
+  if (!Array.isArray(turn.items)) {
+    result.unclassified = true;
+    result.historyClassification = "UNCLASSIFIED_HISTORY";
+    result.historyUnclassifiedReason = "ITEMS_MISSING";
     return result;
   }
   if (turn.itemsView !== undefined && turn.itemsView !== "full") {
     result.unclassified = true;
     result.historyClassification = "UNCLASSIFIED_HISTORY";
+    result.historyUnclassifiedReason = "ITEMS_VIEW_INCOMPLETE";
     return result;
   }
   let matchingPendingItems = 0;
+  let historyUnclassifiedReason;
   for (const item of turn.items) {
     if (!isPlainObject(item) || typeof item.type !== "string" || typeof item.id !== "string") {
       result.unclassified = true;
+      historyUnclassifiedReason ??= "ITEM_SHAPE";
       continue;
     }
     if (isPendingUserInputItem(item, pendingIdentity)) {
@@ -749,6 +802,7 @@ export function classifyThreadHistory(response, pendingIdentity) {
     }
     if (!SAFE_HISTORY_ITEM_TYPES.has(item.type)) {
       result.unclassified = true;
+      historyUnclassifiedReason ??= "UNKNOWN_ITEM_TYPE";
     }
   }
   result.pendingInputCount = matchingPendingItems;
@@ -764,7 +818,120 @@ export function classifyThreadHistory(response, pendingIdentity) {
       : matchingPendingItems === 0
         ? "MISSING_PENDING_INPUT"
         : "MATCHING_READ_ONLY_PENDING";
+  if (result.historyClassification === "UNCLASSIFIED_HISTORY") {
+    result.historyUnclassifiedReason = historyUnclassifiedReason;
+  }
   return result;
+}
+
+function classifyDurableContinuationHistory(response, record) {
+  const pendingIdentity = {
+    threadId: record.threadId,
+    turnId: record.oldTurnId,
+    itemId: record.itemId,
+    questionIds: record.questionIds
+  };
+  const facts = {
+    sameThread: false,
+    matchingPendingInput: false,
+    pendingInputCount: 0,
+    effectful: false,
+    unclassified: false,
+    historySafe: false,
+    safeContinuation: false,
+    historyClassification: "MISSING_PENDING_INPUT"
+  };
+  if (!isPlainObject(response) || !isPlainObject(response.thread)) {
+    return { allowed: false, facts };
+  }
+  if (response.thread.id !== record.threadId) {
+    facts.historyClassification = "MISMATCHED_THREAD";
+    return { allowed: false, facts };
+  }
+  facts.sameThread = true;
+  if (!Array.isArray(response.thread.turns) || response.thread.turns.length !== 1) {
+    facts.unclassified = true;
+    facts.historyClassification = "UNCLASSIFIED_HISTORY";
+    facts.historyUnclassifiedReason = "TURN_COUNT";
+    return { allowed: false, facts };
+  }
+  const turn = response.thread.turns[0];
+  if (!isPlainObject(turn) || turn.id !== record.oldTurnId) {
+    return { allowed: false, facts };
+  }
+  if (turn.status !== "interrupted") {
+    facts.unclassified = true;
+    facts.historyClassification = "UNCLASSIFIED_HISTORY";
+    facts.historyUnclassifiedReason = turn.status === "completed"
+      ? "TURN_COMPLETED"
+      : turn.status === "failed"
+        ? "TURN_FAILED"
+        : turn.status === "inProgress"
+          ? "TURN_NOT_INTERRUPTED"
+          : "TURN_STATUS_UNKNOWN";
+    return { allowed: false, facts };
+  }
+  if (!Array.isArray(turn.items)) {
+    facts.unclassified = true;
+    facts.historyClassification = "UNCLASSIFIED_HISTORY";
+    facts.historyUnclassifiedReason = "ITEMS_MISSING";
+    return { allowed: false, facts };
+  }
+  if (turn.itemsView !== undefined && turn.itemsView !== "full") {
+    facts.unclassified = true;
+    facts.historyClassification = "UNCLASSIFIED_HISTORY";
+    facts.historyUnclassifiedReason = "ITEMS_VIEW_INCOMPLETE";
+    return { allowed: false, facts };
+  }
+
+  let historyUnclassifiedReason;
+  for (const item of turn.items) {
+    if (!isPlainObject(item) || typeof item.type !== "string" || typeof item.id !== "string") {
+      facts.unclassified = true;
+      historyUnclassifiedReason ??= "ITEM_SHAPE";
+      continue;
+    }
+    if (isPendingUserInputItem(item, pendingIdentity)) {
+      facts.pendingInputCount += 1;
+      continue;
+    }
+    if (EFFECTFUL_HISTORY_ITEM_TYPES.has(item.type)) {
+      facts.effectful = true;
+      continue;
+    }
+    if (item.type === "contextCompaction") {
+      facts.unclassified = true;
+      historyUnclassifiedReason ??= "ITEMS_VIEW_INCOMPLETE";
+    } else if (!SAFE_HISTORY_ITEM_TYPES.has(item.type)) {
+      facts.unclassified = true;
+      historyUnclassifiedReason ??= "UNKNOWN_ITEM_TYPE";
+    }
+  }
+  facts.matchingPendingInput = facts.pendingInputCount === 1;
+  if (facts.pendingInputCount > 1) {
+    facts.historyClassification = "MULTIPLE_PENDING_INPUTS";
+  } else if (facts.effectful) {
+    facts.historyClassification = "EFFECTFUL_HISTORY";
+  } else if (facts.unclassified) {
+    facts.historyClassification = "UNCLASSIFIED_HISTORY";
+    facts.historyUnclassifiedReason = historyUnclassifiedReason;
+  } else if (facts.pendingInputCount === 1) {
+    facts.historyClassification = "MATCHING_READ_ONLY_PENDING";
+    facts.historySafe = true;
+  } else {
+    facts.historyClassification = "MISSING_PENDING_INPUT";
+    facts.historySafe = true;
+  }
+  return {
+    allowed: facts.historyClassification === "MISSING_PENDING_INPUT"
+      && facts.pendingInputCount === 0 && facts.historySafe,
+    facts
+  };
+}
+
+function isContinuationRecoveryMode(mode) {
+  return mode === RECOVERY_MODES.SAFE_CONTINUATION
+    || mode === RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT;
 }
 
 export function createRecoveryBoundary({ budget = new ProbeBudget() } = {}) {
@@ -840,7 +1007,7 @@ class RecoveryBoundary {
     this.#cancelled = true;
   }
 
-  decide(history) {
+  decide(history, durablePendingRecord = undefined) {
     if (this.#cancelled) {
       return this.#remember({ mode: RECOVERY_MODES.NOT_RESUMABLE, errorCode: PROBE_ERROR_CODES.CANCELLED });
     }
@@ -851,6 +1018,15 @@ class RecoveryBoundary {
     const pending = this.#registry.pendingIdentity();
     const registryState = this.#registry.snapshot();
     if (current !== null) {
+      if (durablePendingRecord !== undefined) {
+        return this.#remember({
+          mode: RECOVERY_MODES.NOT_RESUMABLE,
+          errorCode: PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE,
+          currentProcessRequest: true,
+          durableRecordVerified: true,
+          unseenRequestDisposition: this.#registry.unseenRequestDisposition()
+        });
+      }
       if (!registryState.serverRequestResolved
           && !registryState.answerConsumed
           && pending !== null
@@ -869,6 +1045,64 @@ class RecoveryBoundary {
           ? PROBE_ERROR_CODES.REQUEST_ALREADY_RESOLVED
           : PROBE_ERROR_CODES.REISSUED_REQUEST_MISMATCH,
         currentProcessRequest: true,
+        unseenRequestDisposition: this.#registry.unseenRequestDisposition()
+      });
+    }
+    if (durablePendingRecord !== undefined) {
+      assertDurablePendingRecord(durablePendingRecord);
+      const durableIdentity = {
+        threadId: durablePendingRecord.threadId,
+        turnId: durablePendingRecord.oldTurnId,
+        itemId: durablePendingRecord.itemId,
+        questionIds: durablePendingRecord.questionIds
+      };
+      const facts = pending !== null && sameLogicalIdentity(pending, durableIdentity)
+        ? classifyDurableContinuationHistory(history, durablePendingRecord).facts
+        : {
+          sameThread: false,
+          matchingPendingInput: false,
+          pendingInputCount: 0,
+          effectful: false,
+          unclassified: false,
+          historySafe: false,
+          historyClassification: "MISSING_PENDING_INPUT"
+        };
+      const allowed = pending !== null
+        && sameLogicalIdentity(pending, durableIdentity)
+        && facts.sameThread
+        && facts.historyClassification === "MISSING_PENDING_INPUT"
+        && facts.pendingInputCount === 0
+        && facts.historySafe
+        && !facts.effectful
+        && !facts.unclassified;
+      if (allowed) {
+        return this.#remember({
+          mode: RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT,
+          errorCode: null,
+          sameThread: true,
+          matchingPendingInput: false,
+          currentProcessRequest: false,
+          pendingInputCount: 0,
+          historySafe: true,
+          historyClassification: "MISSING_PENDING_INPUT",
+          durableRecordVerified: true
+        });
+      }
+      return this.#remember({
+        mode: RECOVERY_MODES.NOT_RESUMABLE,
+        errorCode: PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE,
+        sameThread: facts.sameThread,
+        matchingPendingInput: facts.matchingPendingInput,
+        currentProcessRequest: false,
+        pendingInputCount: facts.pendingInputCount,
+        effectful: facts.effectful,
+        unclassified: facts.unclassified,
+        historySafe: false,
+        historyClassification: facts.historyClassification,
+        durableRecordVerified: true,
+        ...(facts.historyUnclassifiedReason === undefined
+          ? {}
+          : { historyUnclassifiedReason: facts.historyUnclassifiedReason }),
         unseenRequestDisposition: this.#registry.unseenRequestDisposition()
       });
     }
@@ -896,6 +1130,9 @@ class RecoveryBoundary {
       unclassified: historyFacts.unclassified,
       historySafe: false,
       historyClassification: historyFacts.historyClassification,
+      ...(historyFacts.historyUnclassifiedReason === undefined
+        ? {}
+        : { historyUnclassifiedReason: historyFacts.historyUnclassifiedReason }),
       unseenRequestDisposition: this.#registry.unseenRequestDisposition()
     });
   }
@@ -925,7 +1162,7 @@ class RecoveryBoundary {
     if (!this.#leaseValid) {
       throw probeError(PROBE_ERROR_CODES.LEASE_LOST);
     }
-    if (this.#decision?.mode !== RECOVERY_MODES.SAFE_CONTINUATION) {
+    if (!isContinuationRecoveryMode(this.#decision?.mode)) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
     if (this.#continuationCommitted) {
@@ -953,7 +1190,7 @@ class RecoveryBoundary {
     if (this.#continuationCommitted) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
-    if (this.#decision?.mode !== RECOVERY_MODES.SAFE_CONTINUATION || !this.#continuationReserved) {
+    if (!isContinuationRecoveryMode(this.#decision?.mode) || !this.#continuationReserved) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
     if (typeof newTurnId !== "string" || newTurnId.length === 0 || containsSecretLike(newTurnId)) {
@@ -978,7 +1215,7 @@ class RecoveryBoundary {
     if (!this.#leaseValid) {
       throw probeError(PROBE_ERROR_CODES.LEASE_LOST);
     }
-    if (this.#decision?.mode !== RECOVERY_MODES.SAFE_CONTINUATION
+    if (!isContinuationRecoveryMode(this.#decision?.mode)
         || !this.#continuationReserved || !this.#continuationCommitted) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
@@ -994,7 +1231,7 @@ class RecoveryBoundary {
     if (!this.#leaseValid) {
       throw probeError(PROBE_ERROR_CODES.LEASE_LOST);
     }
-    if (this.#decision?.mode !== RECOVERY_MODES.SAFE_CONTINUATION || this.#continuationReserved) {
+    if (!isContinuationRecoveryMode(this.#decision?.mode) || this.#continuationReserved) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
     if (this.#registry.hasCurrentRequest()) {
@@ -1006,7 +1243,7 @@ class RecoveryBoundary {
   }
 
   assertContinuationAllowed() {
-    if (this.#cancelled || !this.#leaseValid || this.#decision?.mode !== RECOVERY_MODES.SAFE_CONTINUATION
+    if (this.#cancelled || !this.#leaseValid || !isContinuationRecoveryMode(this.#decision?.mode)
         || !this.#continuationReserved || this.#continuationCommitted || this.#registry.hasCurrentRequest()) {
       throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
     }
@@ -1022,7 +1259,7 @@ class RecoveryBoundary {
         throw probeError(PROBE_ERROR_CODES.ANSWER_INVALID);
       }
       this.#registry.markResolved();
-    } else if (this.#decision?.mode === RECOVERY_MODES.SAFE_CONTINUATION) {
+    } else if (isContinuationRecoveryMode(this.#decision?.mode)) {
       if (this.#continuationTurnId === null) {
         throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
       }
@@ -1058,6 +1295,25 @@ class RecoveryBoundary {
 export function buildProductPermissionArguments({ taskId, allowedRoot }) {
   if (!INTERNAL_UUID_PATTERN.test(taskId ?? "") || !isAbsolute(allowedRoot) || containsControlCharacters(allowedRoot)) {
     throw probeError(PROBE_ERROR_CODES.INVALID_PERMISSION_PROFILE);
+  }
+  const macOsTemporaryRoots = process.platform === "darwin"
+    ? ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]
+    : [];
+  if (process.platform === "darwin") {
+    try {
+      if (!statSync(allowedRoot).isDirectory()) {
+        throw new Error("allowed root is not a directory");
+      }
+      const physicalAllowedRoot = realpathSync(allowedRoot);
+      for (const temporaryRoot of macOsTemporaryRoots) {
+        const physicalTemporaryRoot = realpathSync(temporaryRoot);
+        if (isWithin(physicalAllowedRoot, physicalTemporaryRoot) || isWithin(physicalTemporaryRoot, physicalAllowedRoot)) {
+          throw new Error("allowed root overlaps a temporary directory");
+        }
+      }
+    } catch {
+      throw probeError(PROBE_ERROR_CODES.INVALID_PERMISSION_PROFILE);
+    }
   }
   const profileId = `jarvis-task-${taskId.replaceAll("-", "")}`;
   const sensitiveGlobs = [
@@ -1097,6 +1353,7 @@ export function buildProductPermissionArguments({ taskId, allowedRoot }) {
   const entries = [
     [":minimal", "read"],
     [allowedRoot, "read"],
+    ...macOsTemporaryRoots.map((root) => [`${root}/**`, "deny"]),
     ...sensitiveGlobs.map((glob) => [join(allowedRoot, glob), "deny"])
   ];
   const filesystem = `{${entries.map(([key, value]) => `${tomlString(key)}=${tomlString(value)}`).join(",")}}`;
@@ -1327,6 +1584,122 @@ export async function claimProbeConsumption(metadataRoot, runId, { expectedUid =
   }
 }
 
+export async function persistDurablePendingRecord(runtimeRoot, record, { expectedUid = process.getuid?.() ?? -1 } = {}) {
+  assertDurablePendingRecord(record);
+  return await writeDurablePrivateJson(runtimeRoot, ".phase9b-durable-pending.json", record, expectedUid);
+}
+
+export async function readDurablePendingRecord(runtimeRoot, expected, { expectedUid = process.getuid?.() ?? -1 } = {}) {
+  assertDurablePendingRecord(expected);
+  await assertPrivateRuntimeRoot(runtimeRoot, expectedUid);
+  const record = await readPrivateJson(join(runtimeRoot, ".phase9b-durable-pending.json"), expectedUid, 4_096);
+  assertDurablePendingRecord(record);
+  if (!sameDurablePendingRecord(record, expected)) {
+    throw probeError(PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE);
+  }
+  return record;
+}
+
+export async function claimDurableContinuationIntent(runtimeRoot, record, { expectedUid = process.getuid?.() ?? -1 } = {}) {
+  assertDurablePendingRecord(record);
+  return await writeDurablePrivateJson(runtimeRoot, ".phase9b-durable-continuation-intent.json", {
+    ...record,
+    continuationIntent: true
+  }, expectedUid);
+}
+
+async function writeDurablePrivateJson(runtimeRoot, filename, value, expectedUid) {
+  await assertPrivateRuntimeRoot(runtimeRoot, expectedUid);
+  const path = join(runtimeRoot, filename);
+  const serialized = `${JSON.stringify(value)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > 4_096 || typeof fsConstants.O_NOFOLLOW !== "number") {
+    throw probeError(PROBE_ERROR_CODES.AUTH_METADATA_INVALID);
+  }
+  let handle;
+  try {
+    handle = await open(path,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+      0o600);
+    await handle.writeFile(serialized, "utf8");
+    await chmod(path, 0o600);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    const directory = await open(runtimeRoot, fsConstants.O_RDONLY);
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+    return path;
+  } catch (error) {
+    await handle?.close().catch(() => {});
+    if (error?.code === "EEXIST") {
+      throw probeError(PROBE_ERROR_CODES.PROBE_ALREADY_CONSUMED);
+    }
+    if (error instanceof ProbeError) {
+      throw error;
+    }
+    throw probeError(PROBE_ERROR_CODES.AUTH_METADATA_INVALID);
+  }
+}
+
+async function assertPrivateRuntimeRoot(runtimeRoot, expectedUid) {
+  if (typeof runtimeRoot !== "string" || !isAbsolute(runtimeRoot)) {
+    throw probeError(PROBE_ERROR_CODES.AUTH_METADATA_INVALID);
+  }
+  await assertNoSymlinkPath(runtimeRoot);
+  const metadata = await lstat(runtimeRoot).catch(() => null);
+  if (metadata === null || !metadata.isDirectory() || !isOwnerOnly(metadata, 0o700, expectedUid)) {
+    throw probeError(PROBE_ERROR_CODES.AUTH_METADATA_INVALID);
+  }
+}
+
+function assertDurablePendingRecord(record) {
+  const error = PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE;
+  assertPlainObject(record, error);
+  assertExactKeys(record, [
+    "schemaVersion", "runId", "taskId", "threadId", "oldTurnId", "itemId", "requestIdType", "requestId",
+    "questionIds", "choices", "answer"
+  ], [], error);
+  if (record.schemaVersion !== 1
+      || !INTERNAL_UUID_PATTERN.test(record.runId ?? "")
+      || !INTERNAL_UUID_PATTERN.test(record.taskId ?? "")
+      || typeof record.threadId !== "string"
+      || typeof record.oldTurnId !== "string"
+      || typeof record.itemId !== "string"
+      || containsSecretLike(record.threadId)
+      || containsSecretLike(record.oldTurnId)
+      || containsSecretLike(record.itemId)
+      || !["string", "number"].includes(record.requestIdType)
+      || typeof record.requestId !== record.requestIdType
+      || !Array.isArray(record.questionIds)
+      || !sameKeys(record.questionIds, ["choice"])
+      || !Array.isArray(record.choices)
+      || !sameKeys(record.choices, ["alpha", "beta"])
+      || record.answer !== "alpha") {
+    throw probeError(error);
+  }
+  normalizeProtocolId(record.threadId, error);
+  normalizeProtocolId(record.oldTurnId, error);
+  normalizeProtocolId(record.itemId, error);
+  normalizeProtocolId(record.requestId, error);
+}
+
+function sameDurablePendingRecord(left, right) {
+  return left.schemaVersion === right.schemaVersion
+    && left.runId === right.runId
+    && left.taskId === right.taskId
+    && left.threadId === right.threadId
+    && left.oldTurnId === right.oldTurnId
+    && left.itemId === right.itemId
+    && left.requestIdType === right.requestIdType
+    && left.requestId === right.requestId
+    && sameKeys(left.questionIds, right.questionIds)
+    && sameKeys(left.choices, right.choices)
+    && left.answer === right.answer;
+}
+
 export function createMonotonicDeadline(durationMs = PROBE_DURATION_MS, now = monotonicNow) {
   if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || durationMs > 10 * 60 * 1000) {
     throw probeError(PROBE_ERROR_CODES.DEADLINE_EXCEEDED);
@@ -1352,6 +1725,7 @@ export async function runCodexRestartProbe({
   now = monotonicNow,
   maxDurationMs = PROBE_DURATION_MS,
   signal = undefined,
+  durableContinuationExperiment = false,
   securityRemediationStatus = process.env.PHASE9B_SECURITY_REMEDIATION_STATUS,
   offlineGatesPassed = process.env.PHASE9BR_OFFLINE_DESKTOP_GATES_PASSED === "1",
   testSeam = undefined
@@ -1382,13 +1756,17 @@ export async function runCodexRestartProbe({
   let secondStopResult;
   let probeThreadId;
   let probeTurnId;
+  let durablePendingRecord;
   try {
+    if (typeof durableContinuationExperiment !== "boolean") {
+      throw probeError(PROBE_ERROR_CODES.INVALID_REQUEST);
+    }
     assertProbeRunGates({ securityRemediationStatus, offlineGatesPassed });
     throwIfAborted(signal);
     const seam = resolveProbeTestSeam(testSeam, spawnProcess);
     phase = "auth";
     auth = await seam.verifyAuthMetadata(authMetadataPath);
-    if (auth.reusableTargetedAuth === true) {
+    if (auth.reusableTargetedAuth === true || durableContinuationExperiment) {
       targetedRuntime = await createTargetedProbeRuntime(auth);
       auth = targetedRuntime.auth;
     }
@@ -1470,6 +1848,22 @@ export async function runCodexRestartProbe({
     result.autoResolutionMs = firstRequestParams.autoResolutionMs ?? null;
     result.threadIdSha256 = safeExternalIdHash(threadId);
     result.turnIdSha256 = safeExternalIdHash(turnId);
+    if (durableContinuationExperiment) {
+      durablePendingRecord = {
+        schemaVersion: 1,
+        runId: auth.runId,
+        taskId,
+        threadId: firstRequest.threadId,
+        oldTurnId: firstRequest.turnId,
+        itemId: firstRequest.itemId,
+        requestIdType: typeof firstRequest.requestId,
+        requestId: firstRequest.requestId,
+        questionIds: [...firstRequest.questionIds],
+        choices: ["alpha", "beta"],
+        answer: "alpha"
+      };
+      await persistDurablePendingRecord(auth.runtimeRoot, durablePendingRecord);
+    }
     phase = "first-stop";
     firstStopResult = await firstServer.stop();
     if (!firstStopResult.completed || !firstStopResult.processGroupGone) {
@@ -1524,9 +1918,13 @@ export async function runCodexRestartProbe({
     phase = "recovery-initialize";
     await secondServer.initialize(recoveryDeadline);
     throwIfAborted(signal);
+    const resumedPendingRecord = durableContinuationExperiment
+      ? await readDurablePendingRecord(auth.runtimeRoot, durablePendingRecord)
+      : undefined;
+    result.durableRecordVerified = resumedPendingRecord !== undefined;
     phase = "resume";
     const resumeResponse = await secondServer.request(CODEX_APP_SERVER_METHODS.threadResume, {
-      threadId,
+      threadId: resumedPendingRecord?.threadId ?? threadId,
       cwd: auth.allowedRoot,
       approvalPolicy: "on-request"
     }, recoveryDeadline);
@@ -1537,7 +1935,7 @@ export async function runCodexRestartProbe({
     }
     phase = "read";
     const historyResponse = await secondServer.request(CODEX_APP_SERVER_METHODS.threadRead, {
-      threadId,
+      threadId: resumedPendingRecord?.threadId ?? threadId,
       includeTurns: true
     }, recoveryDeadline);
     if (lateRecoveryRequest) {
@@ -1562,7 +1960,7 @@ export async function runCodexRestartProbe({
     }
     result.recoveryDurationMs = recoveryDurationMs;
     phase = "decision";
-    const decision = boundary.decide(historyResponse);
+    const decision = boundary.decide(historyResponse, resumedPendingRecord);
     result.mode = decision.mode;
     result.errorCode = decision.errorCode;
     result.sameThread = decision.sameThread ?? false;
@@ -1572,8 +1970,13 @@ export async function runCodexRestartProbe({
     result.effectful = decision.effectful ?? false;
     result.unclassified = decision.unclassified ?? false;
     result.historyClassification = decision.historyClassification;
+    if (decision.historyUnclassifiedReason !== undefined) {
+      result.historyUnclassifiedReason = decision.historyUnclassifiedReason;
+    }
     result.unseenRequestDisposition = decision.unseenRequestDisposition;
-    result.pendingInputCount = boundary.registrySnapshot().pendingInputCount;
+    result.pendingInputCount = resumedPendingRecord === undefined
+      ? boundary.registrySnapshot().pendingInputCount
+      : decision.pendingInputCount ?? 0;
     result.pendingQuestionCount = boundary.registrySnapshot().pendingQuestionCount;
     if (decision.mode === RECOVERY_MODES.REISSUED_REQUEST) {
       phase = "answer";
@@ -1599,18 +2002,26 @@ export async function runCodexRestartProbe({
       }
       boundary.complete();
       result.status = "PASS";
-    } else if (decision.mode === RECOVERY_MODES.SAFE_CONTINUATION) {
+    } else if (decision.mode === RECOVERY_MODES.SAFE_CONTINUATION
+        || decision.mode === RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT) {
       phase = "continuation";
       throwIfAborted(signal);
       boundary.prepareContinuation();
       throwIfAborted(signal);
       secondServer.assertHealthy();
       boundary.assertContinuationAllowed();
+      if (decision.mode === RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT) {
+        await claimDurableContinuationIntent(auth.runtimeRoot, resumedPendingRecord);
+      }
       const continuationResponse = await secondServer.request(CODEX_APP_SERVER_METHODS.turnStart, {
-        threadId,
+        threadId: resumedPendingRecord?.threadId ?? threadId,
         input: [{
           type: "text",
-          text: buildContinuationPrompt({ taskId, questionId: "choice", answer: "alpha" })
+          text: buildContinuationPrompt({
+            taskId: resumedPendingRecord?.taskId ?? taskId,
+            questionId: resumedPendingRecord?.questionIds[0] ?? "choice",
+            answer: resumedPendingRecord?.answer ?? "alpha"
+          })
         }]
       }, deadline, () => boundary.assertContinuationAllowed());
       const continuationTurnId = extractTurnId(continuationResponse);
@@ -1636,7 +2047,8 @@ export async function runCodexRestartProbe({
         throw probeError(PROBE_ERROR_CODES.PROBE_RUNTIME_ERROR);
       }
       boundary.complete();
-      result.status = "PASS";
+      result.status = decision.mode === RECOVERY_MODES.DURABLE_CONTINUATION_EXPERIMENT
+        ? "EXPERIMENT_PASS" : "PASS";
     } else {
       if (decision.errorCode !== PROBE_ERROR_CODES.CODEX_PENDING_INTERACTION_NOT_RESUMABLE) {
         throw probeError(decision.errorCode ?? PROBE_ERROR_CODES.PROBE_RUNTIME_ERROR);
@@ -1645,7 +2057,7 @@ export async function runCodexRestartProbe({
     }
     finalPatch = {
       status: result.status,
-      errorCode: result.status === "PASS" ? null : result.errorCode
+      errorCode: result.status === "PASS" || result.status === "EXPERIMENT_PASS" ? null : result.errorCode
     };
   } catch (error) {
     const code = ERROR_VALUES.has(error?.code) ? error.code : PROBE_ERROR_CODES.PROBE_RUNTIME_ERROR;
@@ -2551,6 +2963,14 @@ function extractTurnId(response) {
 }
 
 function parseNotification(method, params, currentRequest = undefined) {
+  if (method === "deprecationNotice") {
+    assertProtocolExactKeys(params, ["summary"], ["details"]);
+    if (typeof params.summary !== "string"
+        || (params.details !== undefined && params.details !== null && typeof params.details !== "string")) {
+      throw probeError(PROBE_ERROR_CODES.PROTOCOL_INVALID);
+    }
+    return { method };
+  }
   if (method === "error") {
     throw probeError(PROBE_ERROR_CODES.PROBE_RUNTIME_ERROR);
   }
@@ -2979,7 +3399,10 @@ function assertProtocolThread(value) {
 
 function normalizeUserInputParams(params) {
   assertPlainObject(params, PROBE_ERROR_CODES.INVALID_REQUEST);
-  assertExactKeys(params, ["itemId", "questions", "threadId", "turnId"], ["autoResolutionMs"]);
+  assertExactKeys(params, ["isBlocking", "itemId", "questions", "threadId", "turnId"], ["autoResolutionMs"]);
+  if (typeof params.isBlocking !== "boolean") {
+    throw probeError(PROBE_ERROR_CODES.INVALID_REQUEST);
+  }
   const itemId = normalizeProtocolId(params.itemId, PROBE_ERROR_CODES.INVALID_REQUEST);
   const threadId = normalizeProtocolId(params.threadId, PROBE_ERROR_CODES.INVALID_REQUEST);
   const turnId = normalizeProtocolId(params.turnId, PROBE_ERROR_CODES.INVALID_REQUEST);
@@ -2988,7 +3411,14 @@ function normalizeUserInputParams(params) {
       && (!Number.isSafeInteger(params.autoResolutionMs) || params.autoResolutionMs < 0 || params.autoResolutionMs > 86_400_000)) {
     throw probeError(PROBE_ERROR_CODES.INVALID_REQUEST);
   }
-  return { itemId, threadId, turnId, questions, autoResolutionMs: params.autoResolutionMs ?? null };
+  return {
+    isBlocking: params.isBlocking,
+    itemId,
+    threadId,
+    turnId,
+    questions,
+    autoResolutionMs: params.autoResolutionMs ?? null
+  };
 }
 
 function normalizeUserInputQuestions(value) {
@@ -3056,8 +3486,8 @@ function assertControlledQuestions(questions) {
   if (!Array.isArray(questions) || questions.length !== 1 || questions[0]?.id !== "choice") {
     throw probeError(PROBE_ERROR_CODES.INVALID_REQUEST);
   }
-  // Codex 0.146.0 forces isOther=true. Keep the native flag for identity
-  // matching; normalizeAnswers still limits this probe to the two fixed labels.
+  // Preserve the native flag for identity matching; normalizeAnswers still
+  // limits this probe to the two fixed labels.
   if (questions[0].isSecret !== false) {
     throw probeError(PROBE_ERROR_CODES.INVALID_REQUEST);
   }
@@ -3521,16 +3951,21 @@ export async function runProbeCli({
   signalSource = process,
   writeLine = (line) => process.stdout.write(line)
 } = {}) {
-  if (!Array.isArray(argv) || argv.length !== 3 || argv[2] !== "--run") {
+  if (!Array.isArray(argv) || argv.length !== 3
+      || !["--run", "--run-durable-continuation-experiment"].includes(argv[2])) {
     writeLine(JSON.stringify({ schemaVersion: 1, status: "UNVERIFIED", errorCode: "PROBE_RUNTIME_ERROR" }) + "\n");
     return 1;
   }
+  const durableContinuationExperiment = argv[2] === "--run-durable-continuation-experiment";
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   signalSource?.once?.("SIGINT", onSignal);
   signalSource?.once?.("SIGTERM", onSignal);
   try {
-    const output = projectProbeOutput(await runProbe({ signal: controller.signal }));
+    const output = projectProbeOutput(await runProbe({
+      signal: controller.signal,
+      ...(durableContinuationExperiment ? { durableContinuationExperiment: true } : {})
+    }));
     writeLine(`${JSON.stringify(output)}\n`);
     return output.status === "PASS" ? 0 : 1;
   } catch (error) {

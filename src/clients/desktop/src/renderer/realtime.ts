@@ -14,7 +14,7 @@ import {
   type RealtimeTransportLayer
 } from "@openai/agents-realtime";
 import type { WakeWordDetector } from "./wake-word.js";
-import { projectPhase9bRealtimeConnection } from "./phase9b-realtime-observation.js";
+import { classifyDelegateResponse, projectPhase9bRealtimeConnection, type DelegateObservation } from "./phase9b-realtime-observation.js";
 
 export interface DesktopRealtimeBackend {
   markConnected: (input: {
@@ -217,6 +217,9 @@ export class DesktopRealtimeController {
   private sessionId: string | undefined;
   private externalSessionId: string | undefined;
   private readonly rotation: SessionRotationStateMachine;
+  private readonly delegateObservation: DelegateObservation = {
+    delegateToolAdvertised: "unavailable", delegateTextResponseCount: 0, delegateToolResponseCount: 0, delegateSdkCallCount: 0
+  };
   private readonly textByItem = new Map<string, string>();
   private readonly modalityByItem = new Map<string, "text" | "audioWithTranscript">();
   private readonly pendingBatches: PendingRealtimeBatch[] = [];
@@ -266,7 +269,8 @@ export class DesktopRealtimeController {
     private readonly createTransport: DesktopRealtimeTransportFactory = mediaStream =>
       new OpenAIRealtimeWebRTC({ mediaStream }),
     rotationAfterMs = REALTIME_ROTATION_AFTER_MS,
-    private readonly onConnectionObservation?: (observation: DesktopRealtimeConnectionObservation) => void
+    private readonly onConnectionObservation?: (observation: DesktopRealtimeConnectionObservation) => void,
+    private readonly onDelegateObservation?: (observation: DelegateObservation) => void
   ) {
     const isLiveOverride = rotationAfterMs !== REALTIME_ROTATION_AFTER_MS;
     if (!Number.isSafeInteger(rotationAfterMs)
@@ -815,6 +819,32 @@ export class DesktopRealtimeController {
 
   private bindTransport(session: RealtimeSession, generation: number, boundSessionId: string): void {
     const isCurrent = (): boolean => this.isCurrent(session, generation, boundSessionId);
+    const observeDelegate = this.onDelegateObservation;
+    if (observeDelegate) {
+      // The acknowledgment can arrive during connect. Keep it local to its transport until a response completes.
+      let advertised: DelegateObservation["delegateToolAdvertised"] = "unavailable";
+      const counts = this.delegateObservation;
+      session.transport.on("*", event => {
+        if (event.type === "session.created" || event.type === "session.updated") {
+          const tools = event.session?.tools;
+          advertised = Array.isArray(tools)
+            ? tools.some(tool => tool?.type === "function" && tool.name === "delegate_task") ? 1 : 0
+            : "unavailable";
+        }
+        if (!isCurrent() || event.type !== "response.done" || event.response?.status !== "completed") return;
+        const kind = classifyDelegateResponse(event.response.output);
+        if (kind === undefined) return;
+        const key = kind === "delegate" ? "delegateToolResponseCount" : "delegateTextResponseCount";
+        counts[key] = Math.min(128, counts[key] + 1);
+        counts.delegateToolAdvertised = advertised;
+        observeDelegate({ ...counts });
+      });
+      session.transport.on("function_call", event => {
+        if (!isCurrent() || event.name !== "delegate_task") return;
+        counts.delegateSdkCallCount = Math.min(128, counts.delegateSdkCallCount + 1);
+        observeDelegate({ ...counts });
+      });
+    }
     session.transport.on("turn_started", event => {
       if (!isCurrent() || this.wakeStateValue !== "awake") {
         return;

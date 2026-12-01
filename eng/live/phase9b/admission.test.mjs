@@ -109,6 +109,24 @@ test("admission server writes a private descriptor and reserves atomically", asy
   }
 });
 
+test("only final acceptance admits six delegations and rejects a seventh", async (t) => {
+  const value = await fixture();
+  t.after(() => rm(value.root, { recursive: true, force: true }));
+  const limits = { delegationAttempts: 6 };
+  await assert.rejects(createAdmissionServer({ ...value, limits }), { code: "ADMISSION_INVALID" });
+  await assert.rejects(createAdmissionServer({ ...value, finalAcceptance: true, limits: { delegationAttempts: 7 } }),
+    { code: "ADMISSION_INVALID" });
+  const server = await createAdmissionServer({ ...value, limits, finalAcceptance: true });
+  t.after(() => server.stop());
+  const client = createAdmissionClient({ descriptorPath: server.descriptorPath });
+  const reserve = () => client.reserve({ kind: "delegationAttempts", logicalId: randomUUID(), requestKey: "delegate:" + randomUUID() });
+  for (let attempt = 0; attempt < 6; attempt++) await reserve();
+  await assert.rejects(reserve(), { code: "BUDGET_EXHAUSTED" });
+  const snapshot = await server.snapshot();
+  assert.equal(snapshot.used.delegationAttempts, 6);
+  assert.deepEqual(snapshot.limits, { providerRequests: 12, realtimeConnections: 4, delegationAttempts: 6, codexTasks: 5, retries: 2 });
+});
+
 test("admission rejects invalid authentication, request fields, and redirects", async () => {
   const value = await fixture();
   try {

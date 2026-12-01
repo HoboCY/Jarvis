@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { NormalizedRealtimeEvent, RealtimeSession } from "@jarvis/realtime-agent";
 import { ensureConversation } from "./conversation-flow.js";
+import { DesktopActionRunner } from "./control-panel.js";
 import {
   canSendRealtimeText,
   RealtimeAutoConnectGate,
@@ -82,7 +83,7 @@ test("Realtime connect gate freezes new work and lets shutdown await its owned c
 
 test("startup voice connection runs once and leaves manual retry available after failure", async () => {
   const connectGate = new RealtimeConnectGate();
-  const startupGate = new RealtimeAutoConnectGate(connectGate);
+  const startupGate = new RealtimeAutoConnectGate();
   let attempts = 0;
   let failStartup = true;
   const connect = async (): Promise<void> => {
@@ -107,6 +108,42 @@ test("startup voice connection runs once and leaves manual retry available after
   failStartup = false;
   await connectGate.run(connect);
   assert.equal(attempts, 2);
+});
+
+test("manual connect during startup restore settles through one shared attempt", async () => {
+  const connectGate = new RealtimeConnectGate();
+  const startupGate = new RealtimeAutoConnectGate();
+  const actionRunner = new DesktopActionRunner();
+  let finishRestore!: (restored: boolean) => void;
+  const restoration = new Promise<boolean>(resolve => { finishRestore = resolve; });
+  let connectCalls = 0;
+  const connect = async (): Promise<void> => { connectCalls++; };
+  const startup = startupGate.run(async () => {
+    if (!await restoration) {
+      return;
+    }
+    await actionRunner.run("realtime-connect", () => connectGate.run(connect));
+  });
+
+  assert.ok(startup);
+  await Promise.resolve();
+  const manual = actionRunner.run("realtime-connect", () => connectGate.run(connect));
+  finishRestore(true);
+
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const pendingTimeout = new Promise<false>(resolve => {
+    timeout = setTimeout(() => resolve(false), 100);
+  });
+  const settled = await Promise.race([
+    Promise.all([startup, manual]).then(() => true, () => false),
+    pendingTimeout
+  ]);
+  if (timeout) {
+    clearTimeout(timeout);
+  }
+
+  assert.equal(settled, true, "startup restore and manual connect must not deadlock");
+  assert.equal(connectCalls, 1);
 });
 
 test("typed Realtime input is accepted only by one fully connected session", () => {
@@ -341,6 +378,37 @@ function fakeWakeWordDetector(): {
     }
   };
 }
+
+test("delegate diagnostics bind provider acknowledgments and SDK calls to the active transport", async () => {
+  const session = new FakeSession();
+  const observations: unknown[] = [];
+  const controller = new DesktopRealtimeController("conversation-observer", {
+    markConnected: async () => undefined, markEnded: async () => undefined, ingest: async () => undefined
+  }, () => undefined, undefined, () => session as unknown as RealtimeSession, undefined, undefined, undefined,
+  value => observations.push(value));
+  const response = { type: "response.done", response: {
+    status: "completed", output: [{ type: "message", content: [{ type: "output_text" }] }]
+  } };
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000081", clientSecret: "scripted",
+      model: "model", voice: "voice", instructions: "context"
+    });
+    session.transport.emit("*", { type: "session.updated", session: { tools: [{ type: "function", name: "delegate_task" }] } });
+    session.transport.emit("*", response);
+    session.transport.emit("function_call", { name: "delegate_task" });
+    session.transport.emit("*", { type: "response.done", response: {
+      status: "completed", output: [{ type: "function_call", name: "delegate_task" }]
+    } });
+    assert.deepEqual(observations.at(-1), {
+      delegateToolAdvertised: 1, delegateTextResponseCount: 1, delegateToolResponseCount: 1, delegateSdkCallCount: 1
+    });
+  } finally {
+    await controller.disconnect();
+  }
+  session.transport.emit("*", response);
+  assert.equal(observations.length, 3);
+});
 
 test("Desktop controller keeps application-owned realtime audio muted until wake and remutes after one turn", async () => {
   const fakeSession = new FakeSession();

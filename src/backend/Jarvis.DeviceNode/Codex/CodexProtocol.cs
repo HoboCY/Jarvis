@@ -21,6 +21,7 @@ public static class CodexProtocolMethods
     public const string TurnInterrupt = "turn/interrupt";
     public const string ProcessExited = "process/exited";
     public const string ServerRequestResolved = "serverRequest/resolved";
+    public const string DynamicToolCall = "item/tool/call";
     public const string ToolRequestUserInput = "item/tool/requestUserInput";
 
     public static readonly IReadOnlySet<string> ServerApprovalRequests = new HashSet<string>(StringComparer.Ordinal)
@@ -32,7 +33,7 @@ public static class CodexProtocolMethods
 }
 
 /// <summary>
-/// Parses only the pinned 0.146.0 ToolRequestUserInputParams shape and builds
+/// Parses the pinned 0.154.0 ToolRequestUserInputParams shape and builds
 /// the exact ToolRequestUserInputResponse envelope expected by Codex.
 /// </summary>
 public static class CodexUserInputProtocol
@@ -66,6 +67,8 @@ public static class CodexUserInputProtocol
         if (!TryGetRequiredString(parameters, "itemId", out var itemId)
             || !TryGetRequiredString(parameters, "threadId", out var threadId)
             || !TryGetRequiredString(parameters, "turnId", out var turnId)
+            || !parameters.TryGetProperty("isBlocking", out var isBlockingElement)
+            || isBlockingElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
             || !parameters.TryGetProperty("questions", out var questionsElement)
             || questionsElement.ValueKind != JsonValueKind.Array)
         {
@@ -251,6 +254,8 @@ public sealed record CodexRuntimeOptions(
 
     public CapabilityPolicy? Policy { get; init; }
 
+    public bool OfferTaskAttachmentRead { get; init; }
+
     public string? CodexHome { get; init; }
 
     public CodexTaskPermissionProfile? PermissionProfile { get; init; }
@@ -269,7 +274,8 @@ public sealed record CodexRuntimeEvent(
     JsonElement? Params = null,
     string? RequestId = null,
     bool IsRequest = false,
-    bool RequestIdIsString = true);
+    bool RequestIdIsString = true,
+    long ProtocolActivitySequence = 0);
 
 public sealed class CodexProcessExitedEventArgs(int? exitCode, string stderrSummary) : EventArgs
 {
@@ -296,7 +302,17 @@ public interface ICodexRuntime : IAsyncDisposable
     Task<JsonElement> ReadThreadAsync(string threadId, CancellationToken cancellationToken = default) =>
         Task.FromException<JsonElement>(new NotSupportedException("The Codex runtime does not support thread/read."));
 
+    long ProtocolActivitySequence => 0;
+
     Task<CodexTurnHandle> StartTurnAsync(string threadId, string input, CancellationToken cancellationToken = default);
+
+    Task<CodexTurnHandle> StartTurnIfNoNewProtocolActivityAsync(
+        string threadId,
+        string input,
+        long expectedProtocolActivitySequence,
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<CodexTurnHandle>(
+            new NotSupportedException("The Codex runtime does not support a physical continuation turn/start fence."));
 
     Task InterruptTurnAsync(string threadId, string turnId, CancellationToken cancellationToken = default);
 
@@ -321,6 +337,7 @@ public sealed class CodexAppServerClient : ICodexRuntime
     private Task? readTask;
     private Task? stderrTask;
     private int requestNumber;
+    private long protocolActivitySequence;
     private bool initialized;
     private int exitObserved;
     private bool stopping;
@@ -328,6 +345,8 @@ public sealed class CodexAppServerClient : ICodexRuntime
     public event EventHandler<CodexProcessExitedEventArgs>? ProcessExited;
 
     public Task ProcessExit => processExit.Task;
+
+    public long ProtocolActivitySequence => Interlocked.Read(ref protocolActivitySequence);
 
     public bool IsProcessExited
     {
@@ -442,7 +461,17 @@ public sealed class CodexAppServerClient : ICodexRuntime
         var initializeParams = new
         {
             clientInfo = new { name = "jarvis-device-node", title = "Jarvis Device Node", version = "phase-4" },
-            capabilities = new { experimentalApi = false, requestAttestation = false }
+            capabilities = new
+            {
+                experimentalApi = options.OfferTaskAttachmentRead,
+                requestAttestation = false,
+                optOutNotificationMethods = new[]
+                {
+                    "remoteControl/status/changed",
+                    "mcpServer/startupStatus/updated",
+                    "thread/goal/cleared"
+                }
+            }
         };
         await SendRequestAsync(CodexProtocolMethods.Initialize, initializeParams, cancellationToken);
         await SendNotificationAsync(CodexProtocolMethods.Initialized, null, cancellationToken);
@@ -473,6 +502,10 @@ public sealed class CodexAppServerClient : ICodexRuntime
             ["approvalPolicy"] = "on-request",
             ["developerInstructions"] = BuildCapabilityInstructions(policy)
         };
+        if (options.OfferTaskAttachmentRead)
+        {
+            parameters["dynamicTools"] = new JsonArray(CodexTaskAttachment.Specification());
+        }
         var response = await SendRequestAsync(CodexProtocolMethods.ThreadStart, parameters, cancellationToken);
         return ParseThreadResponse(response, profile.Id);
     }
@@ -519,7 +552,21 @@ public sealed class CodexAppServerClient : ICodexRuntime
             cancellationToken);
     }
 
-    public async Task<CodexTurnHandle> StartTurnAsync(string threadId, string input, CancellationToken cancellationToken = default)
+    public Task<CodexTurnHandle> StartTurnAsync(string threadId, string input, CancellationToken cancellationToken = default) =>
+        StartTurnCoreAsync(threadId, input, expectedProtocolActivitySequence: null, cancellationToken);
+
+    public Task<CodexTurnHandle> StartTurnIfNoNewProtocolActivityAsync(
+        string threadId,
+        string input,
+        long expectedProtocolActivitySequence,
+        CancellationToken cancellationToken = default) =>
+        StartTurnCoreAsync(threadId, input, expectedProtocolActivitySequence, cancellationToken);
+
+    private async Task<CodexTurnHandle> StartTurnCoreAsync(
+        string threadId,
+        string input,
+        long? expectedProtocolActivitySequence,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
         ArgumentException.ThrowIfNullOrWhiteSpace(input);
@@ -532,7 +579,11 @@ public sealed class CodexAppServerClient : ICodexRuntime
                 ["threadId"] = threadId,
                 ["input"] = JsonSerializer.SerializeToNode(new[] { new { type = "text", text = input } })
             };
-            var response = await SendRequestAsync(CodexProtocolMethods.TurnStart, parameters, cancellationToken);
+            var response = await SendRequestAsync(
+                CodexProtocolMethods.TurnStart,
+                parameters,
+                cancellationToken,
+                expectedProtocolActivitySequence);
             var responseObject = response.ValueKind == JsonValueKind.Object && response.TryGetProperty("turn", out var turn)
                 ? turn
                 : response;
@@ -629,7 +680,11 @@ public sealed class CodexAppServerClient : ICodexRuntime
         }
     }
 
-    private async Task<JsonElement> SendRequestAsync(string method, object? parameters, CancellationToken cancellationToken)
+    private async Task<JsonElement> SendRequestAsync(
+        string method,
+        object? parameters,
+        CancellationToken cancellationToken,
+        long? expectedProtocolActivitySequence = null)
     {
         var id = Interlocked.Increment(ref requestNumber).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var waiter = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -640,7 +695,10 @@ public sealed class CodexAppServerClient : ICodexRuntime
 
         try
         {
-            await SendJsonAsync(new { id = int.Parse(id, System.Globalization.CultureInfo.InvariantCulture), method, @params = parameters }, cancellationToken);
+            await SendJsonAsync(
+                new { id = int.Parse(id, System.Globalization.CultureInfo.InvariantCulture), method, @params = parameters },
+                cancellationToken,
+                expectedProtocolActivitySequence);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(Math.Clamp(options.RequestTimeoutMs, 1_000, 300_000));
             using var registration = timeout.Token.Register(() => waiter.TrySetCanceled(timeout.Token));
@@ -656,15 +714,32 @@ public sealed class CodexAppServerClient : ICodexRuntime
 
     private async Task SendResponseAsync(string requestId, bool requestIdIsString, object result, CancellationToken cancellationToken) => await SendJsonAsync(new { id = ParseRequestId(requestId, requestIdIsString), result }, cancellationToken);
 
-    private async Task SendJsonAsync(object value, CancellationToken cancellationToken)
+    private async Task SendJsonAsync(
+        object value,
+        CancellationToken cancellationToken,
+        long? expectedProtocolActivitySequence = null)
     {
         var current = process ?? throw new InvalidOperationException("Codex app-server is not running.");
         var line = JsonSerializer.Serialize(value, JsonOptions);
         await writeGate.WaitAsync(cancellationToken);
         try
         {
-            await current.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
-            await current.StandardInput.FlushAsync(cancellationToken);
+            if (expectedProtocolActivitySequence is long expected)
+            {
+                if (ProtocolActivitySequence != expected)
+                {
+                    throw new InvalidOperationException(
+                        "Codex protocol activity arrived before the continuation turn/start write.");
+                }
+
+                await current.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
+                await current.StandardInput.FlushAsync(cancellationToken);
+            }
+            else
+            {
+                await current.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
+                await current.StandardInput.FlushAsync(cancellationToken);
+            }
         }
         finally
         {
@@ -704,14 +779,28 @@ public sealed class CodexAppServerClient : ICodexRuntime
                         }
                         else if (root.TryGetProperty("method", out var method))
                         {
+                            // Publish before any await so the recovery guard and
+                            // physical continuation write fence see this activity.
+                            var activitySequence = Interlocked.Increment(ref protocolActivitySequence);
                             var @params = root.TryGetProperty("params", out var requestParams) ? requestParams.Clone() : default;
-                            await events.Writer.WriteAsync(new CodexRuntimeEvent(method.GetString() ?? string.Empty, @params, requestId.Text, true, requestId.IsString), cancellationToken);
+                            await events.Writer.WriteAsync(new CodexRuntimeEvent(method.GetString() ?? string.Empty, @params, requestId.Text, true, requestId.IsString, activitySequence), cancellationToken);
+                        }
+                        else
+                        {
+                            var activitySequence = Interlocked.Increment(ref protocolActivitySequence);
+                            await events.Writer.WriteAsync(new CodexRuntimeEvent("protocol/error", root.Clone(), ProtocolActivitySequence: activitySequence), cancellationToken);
                         }
                     }
                     else if (root.TryGetProperty("method", out var notificationMethod))
                     {
+                        var activitySequence = Interlocked.Increment(ref protocolActivitySequence);
                         var @params = root.TryGetProperty("params", out var notificationParams) ? notificationParams.Clone() : default;
-                        await events.Writer.WriteAsync(new CodexRuntimeEvent(notificationMethod.GetString() ?? string.Empty, @params), cancellationToken);
+                        await events.Writer.WriteAsync(new CodexRuntimeEvent(notificationMethod.GetString() ?? string.Empty, @params, ProtocolActivitySequence: activitySequence), cancellationToken);
+                    }
+                    else
+                    {
+                        var activitySequence = Interlocked.Increment(ref protocolActivitySequence);
+                        await events.Writer.WriteAsync(new CodexRuntimeEvent("protocol/error", root.Clone(), ProtocolActivitySequence: activitySequence), cancellationToken);
                     }
                 }
                 catch (JsonException exception)
@@ -719,7 +808,8 @@ public sealed class CodexAppServerClient : ICodexRuntime
                     JarvisTelemetry.CodexProtocolErrors.Add(
                         1,
                         JarvisTelemetry.BoundedTags(("operation", "json")).ToArray());
-                    await events.Writer.WriteAsync(new CodexRuntimeEvent("protocol/error", JsonSerializer.SerializeToElement(new { error = exception.Message })), cancellationToken);
+                    var activitySequence = Interlocked.Increment(ref protocolActivitySequence);
+                    await events.Writer.WriteAsync(new CodexRuntimeEvent("protocol/error", JsonSerializer.SerializeToElement(new { error = exception.Message }), ProtocolActivitySequence: activitySequence), cancellationToken);
                 }
             }
 

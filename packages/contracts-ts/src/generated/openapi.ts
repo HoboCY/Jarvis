@@ -933,6 +933,8 @@ export interface components {
             codexTurnId?: null | string;
             errorCode?: null | string;
             errorMessage?: null | string;
+            /** Format: uuid */
+            continuationInputId?: null | string;
         };
         DeviceTaskEventResponse: {
             /** Format: uuid */
@@ -986,6 +988,8 @@ export interface components {
             expiresAtMs?: null | number | string;
             /** @default true */
             requestIdIsString: boolean;
+            /** Format: uuid */
+            continuationInputId?: null | string;
         };
         /** @enum {unknown} */
         DeviceTypeValue: "desktop" | "mobile" | "server";
