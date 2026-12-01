@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { sha256File } from "../../scripts/release-manifest.mjs";
 import {
   assertFrozenCandidate,
@@ -231,11 +231,32 @@ test("H accepts only the exact pinned file-write approval and a single owned-roo
 test("G denies the unique pending file-write request and verifies the original execution failed on denial", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "phase9b-deny-")));
   t.after(() => rm(root, { recursive: true, force: true }));
+  const target = join(root, "denied.txt");
+  const native = { itemId: "item-1", threadId: "thread-1", turnId: "turn-1", startedAtMs: 1 };
+  const permission = (fileSystem, network = null) => ({ ...native, cwd: root, permissions: { fileSystem, network } });
+  const entry = { access: "write", path: { type: "path", path: target } };
+  const write = permission({ write: [target] });
   for (const example of [
     { name: "no grant requested" },
     { name: "null grant", grantRoot: null },
     { name: "owned root", grantRoot: root },
-    { name: "different grant", grantRoot: `${root}/..`, beforeClick: true },
+    { name: "different grant", grantRoot: `${root}/..`, rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "native single-file write permission", kind: 2, request: write },
+    { name: "native single write entry", kind: 2, request: permission({ entries: [entry] }) },
+    { name: "equivalent pinned path representations", kind: 2,
+      request: permission({ entries: [entry], write: [target], read: [], globScanMaxDepth: null }, { enabled: false }) },
+    { name: "additional file", kind: 2, request: permission({ write: [target, join(root, "extra")] }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "parent directory", kind: 2, request: permission({ write: [root] }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "different entry and legacy write paths", kind: 2,
+      request: permission({ write: [target], entries: [{ ...entry, path: { type: "path", path: root } }] }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "additional read", kind: 2, request: permission({ write: [target], read: [root] }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "network access", kind: 2, request: permission({ write: [target] }, { enabled: true }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "unknown permission", kind: 2, request: { ...write, permissions: { ...write.permissions, shell: true } }, rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "empty permission", kind: 2, request: permission({ entries: [] }), rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "different turn", kind: 2, request: { ...write, turnId: "other-turn" }, rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "different cwd", kind: 2, request: { ...write, cwd: dirname(root) }, rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "command request", kind: 0, request: write, rejected: "APPROVAL_REQUEST_MISMATCH" },
+    { name: "approve once rejects permission requests", kind: 2, request: write, decision: "approve", rejected: "SCENARIO_DRIVER_UNAVAILABLE" },
     { name: "scope already set", pendingScope: 0, grantRoot: root, beforeClick: true },
     { name: "different pending execution", wrongExecution: true, grantRoot: root, beforeClick: true },
     { name: "different terminal reason", errorCode: "approval_expired", afterClick: true },
@@ -244,15 +265,14 @@ test("G denies the unique pending file-write request and verifies the original e
     const task = { Id: uuid(31), WorkerKind: 2, Status: 3, CapabilityEnvelopeJson: JSON.stringify({
       readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [root]
     }) };
-    const execution = { Id: uuid(32), TaskId: task.Id, Status: 2 };
+    const execution = { Id: uuid(32), TaskId: task.Id, Status: 2, CodexThreadId: native.threadId, CodexTurnId: native.turnId };
     const approval = { Id: uuid(33), TaskId: task.Id, ExecutionId: example.wrongExecution ? uuid(34) : execution.Id,
-      Kind: 1, Status: 0, Scope: example.pendingScope ?? null, RequestedActionJson: JSON.stringify({
-        itemId: "item-1", threadId: "thread-1", turnId: "turn-1", startedAtMs: 1, grantRoot: example.grantRoot
-      }) };
+      Kind: example.kind ?? 1, Status: 0, Scope: example.pendingScope ?? null,
+      RequestedActionJson: JSON.stringify(example.request ?? { ...native, grantRoot: example.grantRoot }) };
     const facts = { tasks: [task], executions: [execution], approvals: [approval] };
     const clicks = [];
     const context = {
-      decision: "deny", allowedRoot: root, path: join(root, "denied.txt"), expectedText: "test",
+      decision: example.decision ?? "deny", allowedRoot: root, path: target, expectedText: "test",
       beforeTaskIds: async () => new Set(), delegate: async () => {}, getFacts: async () => ({ tasks: [task] }),
       currentTaskFacts: async () => facts, page: { clickTestId() {} }, action: { deny: "deny" },
       id: { approvalStatus: "status", approvalCount: "count" }, readUi: async () => ({ status: "pending", count: 1 }),
@@ -268,14 +288,14 @@ test("G denies the unique pending file-write request and verifies the original e
       }
     };
     const run = () => runApprovalScenario({ context, expectedStatus: 2 });
-    if (example.beforeClick || example.afterClick) {
-      await assert.rejects(run, { code: example.beforeClick ? "TASK_ORIGIN_INVALID" : "VALIDATION_FAILED" });
+    if (example.rejected || example.beforeClick || example.afterClick) {
+      await assert.rejects(run, { code: example.rejected ?? (example.beforeClick ? "TASK_ORIGIN_INVALID" : "VALIDATION_FAILED") });
     } else {
       const result = await run();
       assert.equal(result.approvalId, approval.Id);
       assert.equal(result.executionId, execution.Id);
     }
-    assert.deepEqual(clicks, example.beforeClick ? [] : ["deny"]);
+    assert.deepEqual(clicks, example.rejected || example.beforeClick ? [] : ["deny"]);
   });
 });
 

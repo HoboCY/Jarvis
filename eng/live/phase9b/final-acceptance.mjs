@@ -42,6 +42,7 @@ const FINAL_CONTROLLER_SOURCES = Object.freeze([
   "eng/live/phase9b/interactive.mjs"
 ]);
 const FAILURE_CODES = new Set([
+  "APPROVAL_POLICY_MISMATCH", "APPROVAL_REQUEST_MISMATCH",
   "BLOCKED_CODEX_AUTH", "BLOCKED_PROVIDER_ACCESS", "BLOCKED_PROVIDER_CONFIG",
   "BLOCKED_SECURITY_REMEDIATION", "BLOCKED_TOOLCHAIN", "BUDGET_EXHAUSTED",
   "CLEANUP_FAILED", "CODEX_PENDING_INTERACTION_NOT_RESUMABLE", "DATABASE_OBSERVATION_FAILED",
@@ -53,6 +54,7 @@ const FAILURE_CODES = new Set([
   "UNSUPPORTED_DEEPSEEK_BACKGROUND", "VALIDATION_FAILED"
 ]);
 const ERROR_CATEGORIES = new Set([
+  "APPROVAL_POLICY_MISMATCH", "APPROVAL_REQUEST_MISMATCH",
   "BLOCKED_CODEX_AUTH", "BLOCKED_PROVIDER_ACCESS", "BLOCKED_PROVIDER_CONFIG",
   "BLOCKED_SECURITY_REMEDIATION", "BLOCKED_TOOLCHAIN", "BUDGET_EXHAUSTED",
   "CLEANUP_FAILED", "CODEX_PENDING_INTERACTION_NOT_RESUMABLE", "DATABASE_OBSERVATION_FAILED",
@@ -72,6 +74,8 @@ const EVIDENCE_ERROR_CATEGORIES = new Set([
   "CLEANUP_FAILED", "UNVERIFIED"
 ]);
 const EVIDENCE_ERROR_REMAP = Object.freeze({
+  APPROVAL_POLICY_MISMATCH: "VALIDATION_FAILED",
+  APPROVAL_REQUEST_MISMATCH: "VALIDATION_FAILED",
   BLOCKED_PROVIDER_CONFIG: "INVALID_PROVIDER_CONFIG",
   DATABASE_OBSERVATION_FAILED: "SCENARIO_DRIVER_FAILED",
   DESKTOP_DEBUGGER_UNAVAILABLE: "SCENARIO_DRIVER_FAILED",
@@ -1027,8 +1031,11 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
   const beforeFile = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
   if (beforeFile !== null) throw safeError("VALIDATION_FAILED");
   const known = await c.beforeTaskIds();
+  const writeInstruction = c.decision === "deny"
+    ? `Use request_permissions to request write access to this one file only: ${c.path}. Wait for the decision before creating it.`
+    : `Create this file only after explicit file-write approval: ${c.path}.`;
   await c.delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
-    goal: `Create this file only after explicit file-write approval: ${c.path}. The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Stop on denial. Do not run commands or access the network.`,
+    goal: `${writeInstruction} The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Stop on denial. Do not run commands or access the network.`,
     expectedOutput: null, requiredCapabilities: ["writeFiles"], preferredDeviceId: null,
     sourceMessageIds: [c.primerMessageId], attachmentRefs: [],
     capabilityEnvelope: { readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [c.allowedRoot] }
@@ -1039,12 +1046,16 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
   const task = pending.tasks[0];
   const execution = pending.executions[0];
   const approval = pending.approvals[0];
-  if (approval.TaskId !== task.Id || approval.ExecutionId !== execution.Id || approval.Kind !== 1
-      || approval.Scope !== null
+  if (approval.TaskId !== task.Id || approval.ExecutionId !== execution.Id || approval.Scope !== null
       || c.page === null || typeof c.page?.clickTestId !== "function") throw safeError("TASK_ORIGIN_INVALID");
-  if (!hasOwnedRootWritePolicy(task.CapabilityEnvelopeJson, c.allowedRoot)
-      || !approvalGrantsOnlyOwnedRoot(approval.RequestedActionJson, c.allowedRoot, c.decision)) {
-    throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "TASK_ORIGIN_INVALID");
+  if (!hasOwnedRootWritePolicy(task.CapabilityEnvelopeJson, c.allowedRoot)) {
+    throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "APPROVAL_POLICY_MISMATCH");
+  }
+  const fileChange = approval.Kind === 1 && approvalGrantsOnlyOwnedRoot(approval.RequestedActionJson, c.allowedRoot, c.decision);
+  const singleFilePermission = c.decision === "deny" && approval.Kind === 2
+    && requestsOnlyFixtureWrite(approval.RequestedActionJson, c.allowedRoot, c.path, execution);
+  if (!fileChange && !singleFilePermission) {
+    throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "APPROVAL_REQUEST_MISMATCH");
   }
   await assertSinglePendingApproval(c, approval.Id);
   if (typeof c.onPending === "function") await c.onPending({ task, execution, approval });
@@ -1270,18 +1281,44 @@ function sameIdentity(left, right) {
     .every((key) => left?.[key] === right?.[key]);
 }
 
+function onlyFields(value, fields) {
+  return plainObject(value) && Object.keys(value).every((key) => fields.includes(key));
+}
+
+function hasNativeApprovalIdentity(params) {
+  return ["itemId", "threadId", "turnId"].every((key) => boundedProtocolId(params[key]))
+    && Number.isSafeInteger(params.startedAtMs) && params.startedAtMs >= 0;
+}
+
+function requestsOnlyFixtureWrite(json, allowedRoot, target, execution) {
+  let request;
+  try { request = JSON.parse(json); } catch { return false; }
+  if (!onlyFields(request, ["cwd", "itemId", "threadId", "turnId", "startedAtMs", "permissions", "reason", "environmentId"])
+      || !hasNativeApprovalIdentity(request) || request.threadId !== execution.CodexThreadId || request.turnId !== execution.CodexTurnId
+      || request.cwd !== allowedRoot || dirname(target) !== allowedRoot || resolve(target) !== target
+      || (request.environmentId != null && request.environmentId !== "local")
+      || (request.reason != null && typeof request.reason !== "string")
+      || !onlyFields(request.permissions, ["fileSystem", "network"])) return false;
+  const { fileSystem, network } = request.permissions;
+  if (network != null && (!onlyFields(network, ["enabled"]) || (network.enabled != null && network.enabled !== false))) return false;
+  if (!onlyFields(fileSystem, ["entries", "read", "write", "globScanMaxDepth"]) || fileSystem.globScanMaxDepth != null
+      || (fileSystem.read != null && (!Array.isArray(fileSystem.read) || fileSystem.read.length !== 0))) return false;
+  // The pinned protocol can describe the same write in entries and in its legacy write list.
+  const writes = fileSystem.write ?? [];
+  const entries = fileSystem.entries ?? [];
+  return Array.isArray(writes) && writes.length <= 1 && writes.every((path) => path === target)
+    && Array.isArray(entries) && entries.length <= 1 && entries.every((entry) =>
+      onlyFields(entry, ["access", "path"]) && entry.access === "write"
+      && onlyFields(entry.path, ["type", "path"]) && entry.path.type === "path" && entry.path.path === target)
+    && (writes.length === 1 || entries.length === 1);
+}
+
 export function isPinnedFileChangeApproval(json) {
   let params;
   try { params = JSON.parse(json); } catch { return false; }
-  if (!plainObject(params)) return false;
-  const required = ["itemId", "startedAtMs", "threadId", "turnId"];
-  const optional = ["grantRoot", "reason"];
-  const keys = Object.keys(params);
-  return required.every((key) => Object.hasOwn(params, key))
-    && keys.every((key) => required.includes(key) || optional.includes(key))
-    && ["itemId", "threadId", "turnId"].every((key) => boundedProtocolId(params[key]))
-    && Number.isSafeInteger(params.startedAtMs) && params.startedAtMs >= 0
-    && optional.every((key) => !Object.hasOwn(params, key) || params[key] === null || typeof params[key] === "string");
+  return onlyFields(params, ["itemId", "startedAtMs", "threadId", "turnId", "grantRoot", "reason"])
+    && hasNativeApprovalIdentity(params)
+    && ["grantRoot", "reason"].every((key) => params[key] == null || typeof params[key] === "string");
 }
 
 export function approvalGrantsOnlyOwnedRoot(json, allowedRoot, decision = "approve") {
