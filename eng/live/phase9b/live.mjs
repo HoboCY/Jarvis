@@ -230,7 +230,7 @@ export async function runLive({
 
   const finishedAtUtc = new Date().toISOString();
   const metadata = providerMetadata ?? {
-    electronVersion: "44.0.0",
+    electronVersion: "44.9.1",
     realtimeProvider: "AzureOpenAI",
     realtimeModel: "unknown-model",
     realtimeVoice: "alloy",
