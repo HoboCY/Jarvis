@@ -8,6 +8,7 @@ import desktopPackage from "../../../src/clients/desktop/package.json" with { ty
 import { sha256File } from "../../scripts/release-manifest.mjs";
 import {
   FINAL_CONTROLLER_SOURCES,
+  allNotificationsSettled,
   assertFrozenCandidate,
   assertDelegationAvailable,
   buildEvidence,
@@ -385,6 +386,85 @@ test("H approves only the specified native write after verifying isolation, then
   const result = await run();
   assert.equal(result.artifactHash, digest(expectedBytes));
   assert.deepEqual(decisions, ["approve", "replay"]);
+});
+
+test("H waits for the pending approval UI and notification delivery before running onPending replay checks", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "phase9b-pending-settle-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "cross-request.txt");
+  const task = { Id: uuid(51), WorkerKind: 2, Status: 3, CapabilityEnvelopeJson: JSON.stringify({
+    readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [root]
+  }) };
+  const execution = { Id: uuid(52), Status: 2, CodexThreadId: "thread-2", CodexTurnId: "turn-2" };
+  const approval = { Id: uuid(53), TaskId: task.Id, ExecutionId: execution.Id, Kind: 2, Scope: null, Status: 0,
+    RequestedActionJson: JSON.stringify({
+      itemId: "item-2", threadId: execution.CodexThreadId, turnId: execution.CodexTurnId,
+      cwd: root, startedAtMs: 1, permissions: { fileSystem: { write: [path] } }
+    }) };
+  const notification = { Id: uuid(54), TaskId: task.Id, Type: "approval.requested", Status: 0, ApprovalId: approval.Id };
+  let uiPending = false;
+  let uiReads = 0;
+  let factReadsAfterUi = 0;
+  const order = [];
+  const context = {
+    decision: "deny", allowedRoot: root, path, expectedText: "cross-request\n",
+    beforeTaskIds: async () => new Set(),
+    getFacts: async () => {
+      if (uiPending) {
+        factReadsAfterUi += 1;
+        if (factReadsAfterUi >= 2 && notification.Status === 0) {
+          notification.Status = 1;
+          order.push("notification-delivered");
+        }
+      }
+      return { tasks: [task], notifications: [{ ...notification }] };
+    },
+    currentTaskFacts: async () => ({
+      tasks: [{ ...task }], executions: [{ ...execution }], approvals: [{ ...approval }],
+      notifications: [{ ...notification }]
+    }),
+    delegate: async () => {},
+    page: { clickTestId() {} },
+    action: { deny: "deny" },
+    id: { approvalStatus: "status", approvalCount: "count" },
+    readUi: async (ids) => {
+      uiReads += 1;
+      if (uiReads >= 2 && !uiPending) {
+        uiPending = true;
+        order.push("ui-pending");
+      }
+      const state = { status: uiPending ? "pending" : "idle", count: uiPending ? 1 : 0 };
+      return Object.fromEntries(ids.map((item) => [item, state[item]]));
+    },
+    poll: async (read, ready) => {
+      for (let i = 0; i < 10; i++) {
+        const value = await read();
+        if (ready(value)) return value;
+      }
+      throw Object.assign(new Error("timeout"), { code: "TIMEOUT" });
+    },
+    sleep: async () => {},
+    onPending: async () => {
+      order.push("on-pending");
+      assert.equal(uiPending, true, "desktop UI must show the pending approval before replay isolation runs");
+      assert.equal(notification.Status, 1, "approval.requested notification must be delivered before beforeSnapshot");
+    },
+    click: async (actionName) => {
+      assert.equal(actionName, "deny");
+      order.push("deny-clicked");
+      approval.Status = 2;
+      approval.Scope = 0;
+      task.Status = 8;
+      task.ErrorCode = "approval_denied";
+      execution.Status = 5;
+    }
+  };
+  const result = await runApprovalScenario({ context, expectedStatus: 2 });
+  assert.equal(result.approvalId, approval.Id);
+  assert.deepEqual(order, ["ui-pending", "notification-delivered", "on-pending", "deny-clicked"]);
+  assert.equal(allNotificationsSettled({ notifications: [{ Status: 0 }] }), false);
+  assert.equal(allNotificationsSettled({ notifications: [{ Status: 1 }, { Status: 2 }] }), true);
+  assert.equal(allNotificationsSettled({ notifications: [] }), true);
 });
 
 test("the prompt modes never disclose the fixture nonce", () => {

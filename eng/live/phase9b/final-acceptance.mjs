@@ -943,7 +943,7 @@ export async function runFinalScenarioFlow({
       || denied.executionId === approved.executionId) throw safeError("VALIDATION_FAILED");
 
   const finalUiFacts = await runStage("cold-start", async () => {
-    const before = await getFacts(conversationId);
+    const before = await poll(() => getFacts(conversationId), allNotificationsSettled, 30_000);
     const expectedTaskIds = sortedIds(before.tasks.map((task) => task.Id));
     const expectedNotificationIds = sortedIds(before.notifications.map((notification) => notification.Id));
     const beforeSnapshot = await captureRestorationSnapshot(before);
@@ -1063,9 +1063,12 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
     throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "APPROVAL_REQUEST_MISMATCH");
   }
   await assertSinglePendingApproval(c, approval.Id);
-  if (typeof c.onPending === "function") await c.onPending({ task, execution, approval });
   await c.poll(() => c.readUi([c.id.approvalStatus, c.id.approvalCount]), (state) =>
     state[c.id.approvalStatus] === "pending" && state[c.id.approvalCount] === 1, 30_000);
+  if (typeof c.onPending === "function") {
+    await c.poll(() => c.getFacts(), allNotificationsSettled, 30_000);
+    await c.onPending({ task, execution, approval });
+  }
   if (c.decision === "approve" && !sameOwnedTree(beforeTree, await snapshotOwnedRoot(c.allowedRoot, c.signal))) {
     throw safeError("VALIDATION_FAILED");
   }
@@ -1542,6 +1545,11 @@ export async function createRestorationSnapshot(factsByTask, { allowedRoot, sign
   taskSnapshots.sort(compareSnapshotRows);
   artifacts.sort(compareSnapshotRows);
   return { tasks: taskSnapshots, artifacts };
+}
+
+export function allNotificationsSettled(facts) {
+  return !Array.isArray(facts?.notifications)
+    || facts.notifications.every((notification) => notification?.Status !== 0);
 }
 
 export function sameRestorationSnapshot(before, after) {
