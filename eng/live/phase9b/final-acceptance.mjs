@@ -4,6 +4,7 @@ import { lstat, readFile, readlink, readdir, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import desktopPackage from "../../../src/clients/desktop/package.json" with { type: "json" };
 import { hasConfirmedAttachmentRead, PRIMER_MESSAGE, selectPrimerMessage, taskInputPrompt, unreadNotificationCount } from "./product-acceptance.mjs";
 import { FINAL_ACCEPTANCE_BUDGETS } from "./budgets.mjs";
 import { verifyNativeWriteIsolation } from "./native-write-isolation.mjs";
@@ -95,7 +96,7 @@ const EVIDENCE_ERROR_REMAP = Object.freeze({
   USER_INPUT_INVALID: "VALIDATION_FAILED"
 });
 const DEFAULT_PROVIDER_METADATA = Object.freeze({
-  electronVersion: "44.0.0",
+  electronVersion: desktopPackage.devDependencies.electron,
   realtimeProvider: "AzureOpenAI",
   realtimeModel: "gpt-realtime-2.1-mini",
   realtimeVoice: "alloy",
@@ -777,7 +778,7 @@ export async function runFinalScenarioFlow({
       throw safeError("UI_OPERATION_UNAVAILABLE");
     }
     const responseNonce = randomUUID();
-    await delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
+    await delegate("/task From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
       goal: "Return this value verbatim: " + responseNonce, expectedOutput: null,
       requiredCapabilities: ["deepReasoning"], preferredDeviceId: null, sourceMessageIds: [primerMessageId],
       attachmentRefs: [], capabilityEnvelope: null
@@ -1038,7 +1039,7 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
   if (beforeFile !== null) throw safeError("VALIDATION_FAILED");
   const known = await c.beforeTaskIds();
   const writeInstruction = `Use request_permissions to request write access to this one file only: ${c.path}. Wait for the decision before creating it with the file editing tool.`;
-  await c.delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
+  await c.delegate("/task From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
     goal: `${writeInstruction} The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Stop on denial. Do not run commands or access the network.`,
     expectedOutput: null, requiredCapabilities: ["writeFiles"], preferredDeviceId: null,
     sourceMessageIds: [c.primerMessageId], attachmentRefs: [],

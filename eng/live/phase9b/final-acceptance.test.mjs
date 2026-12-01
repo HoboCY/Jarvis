@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import desktopPackage from "../../../src/clients/desktop/package.json" with { type: "json" };
 import { sha256File } from "../../scripts/release-manifest.mjs";
 import {
   FINAL_CONTROLLER_SOURCES,
@@ -337,7 +338,7 @@ test("H approves only the specified native write after verifying isolation, then
     nonceFixturePath: fixture, nonceFixture: { sha256: digest(original) },
     verifyNativeWriteIsolation: async () => true,
     beforeTaskIds: async () => new Set(), getFacts: async () => ({ tasks: [task] }), currentTaskFacts: async () => facts,
-    delegate: async () => {}, page: { clickTestId() {} }, action: { approve: "approve" },
+    delegate: async (prompt) => assert.match(prompt, /^\/task /), page: { clickTestId() {} }, action: { approve: "approve" },
     id: { approvalStatus: "status", approvalCount: "count", artifactCount: "files", artifactSha256: "hash" },
     readUi: async (ids) => {
       if (ids.includes("hash")) assert.ok(artifactVisible, "the renderer has not mounted the artifact hash yet");
@@ -391,6 +392,7 @@ test("the prompt modes never disclose the fixture nonce", () => {
   const fixturePath = "/private/tmp/phase9b-nonce-fixture.json";
   for (const mode of ["cancel", "resume"]) {
     const prompt = taskInputPrompt(fixturePath, "/private/tmp", uuid(12), "a".repeat(64), mode);
+    assert.match(prompt, /^\/task /);
     const args = JSON.parse(prompt.split("delegate_task arguments: ")[1]);
     assert.deepEqual(args.sourceMessageIds, [uuid(12)]);
     assert.deepEqual(args.capabilityEnvelope, { readFiles: true, writeFiles: false, runCommands: false, network: false, allowedRoots: ["/private/tmp"] });
@@ -471,6 +473,7 @@ test("cleanup failures remain in evidence even if every A-J scenario passed", ()
     scenarios, budgets: fullBudget(), controllerFailureCode: "CLEANUP_FAILED"
   });
   assert.equal(evidence.executionStatus, "COMPLETE");
+  assert.equal(evidence.provider.electronVersion, desktopPackage.devDependencies.electron);
   assert.deepEqual(evidence.errors, [{ category: "CLEANUP_FAILED" }]);
   assert.equal(Object.hasOwn(evidence.scenarios[0], "counts"), false);
   const cleanupAndBindingFailure = buildEvidence({

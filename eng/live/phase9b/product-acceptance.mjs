@@ -242,7 +242,7 @@ export function taskInputPrompt(path, allowedRoot, primerMessageId, sha256, mode
     }
   });
   return [
-    "From this Realtime conversation, call delegate_task exactly once. Queue the task now.",
+    "/task From this Realtime conversation, call delegate_task exactly once. Queue the task now.",
     "The device worker will ask for my answer after the task starts.",
     "delegate_task arguments: " + argumentsJson
   ].join(" ");

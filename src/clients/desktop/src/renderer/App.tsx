@@ -2113,7 +2113,7 @@ export function App() {
             </button>
           </form>
           <div className="composer-note">
-            <span>Realtime 与文字共用当前会话</span>
+            <span>输入 /task 和任务描述可委派后台任务</span>
             <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
               停止回答
             </button>

@@ -47,14 +47,15 @@ export function parseNormalizedRealtimeEvent(value: unknown): NormalizedRealtime
   return normalizedRealtimeEventSchema.parse(value);
 }
 
-export function createTextOnlyResponseEvent(): {
-  type: "response.create";
-  response: { output_modalities: ["text"] };
-} {
-  return {
-    type: "response.create",
-    response: { output_modalities: ["text"] }
-  };
+export function createTextOnlyResponseEvent(text = "") {
+  const response: {
+    output_modalities: ["text"];
+    tool_choice?: { type: "function"; name: "delegate_task" };
+  } = { output_modalities: ["text"] };
+  if (/^\/task\s+\S/u.test(text)) {
+    response.tool_choice = { type: "function", name: "delegate_task" };
+  }
+  return { type: "response.create" as const, response };
 }
 
 const taskIdInput = z.object({ taskId: z.string().uuid() });
@@ -266,7 +267,7 @@ export async function sendTypedMessage(
       content: [{ type: "input_text", text: normalized }]
     }
   });
-  session.transport.sendEvent(createTextOnlyResponseEvent());
+  session.transport.sendEvent(createTextOnlyResponseEvent(normalized));
 }
 
 export type RealtimeConnectionErrorCode = "unauthorized" | "network" | "provider" | "unknown";
