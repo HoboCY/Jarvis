@@ -13,6 +13,7 @@ const MAX_LOG_BYTES = 512 * 1024;
 const SENSITIVE_PATH_PATTERN = /(?:bearer|secret|token|credential|api[_-]?key)/i;
 
 const SERVICE_KINDS = Object.freeze(["api", "device"]);
+export const DEVICE_SHELL_ENVIRONMENT = Object.freeze({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C.UTF-8" });
 
 /**
  * Owns only the API and Device Node launchd jobs for one Phase 9B run.
@@ -343,7 +344,7 @@ export function renderOwnedLaunchdPlist({
     ["KeepAlive", false],
     ["Umask", 63],
     ["ProcessType", "Interactive"],
-    ["EnvironmentVariables", { DOTNET_ENVIRONMENT: "Production" }],
+    ["EnvironmentVariables", { DOTNET_ENVIRONMENT: "Production", ...DEVICE_SHELL_ENVIRONMENT }],
     ["StandardOutPath", join(logDirectory, "stdout.log")],
     ["StandardErrorPath", join(logDirectory, "stderr.log")]
   ]);

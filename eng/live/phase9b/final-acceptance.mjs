@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConfirmedAttachmentRead, PRIMER_MESSAGE, selectPrimerMessage, taskInputPrompt, unreadNotificationCount } from "./product-acceptance.mjs";
 import { FINAL_ACCEPTANCE_BUDGETS } from "./budgets.mjs";
+import { verifyNativeWriteIsolation } from "./native-write-isolation.mjs";
 import { createInteractiveSession } from "./interactive.mjs";
 import { ProcessSupervisor } from "./process-supervisor.mjs";
 import { allocateLoopbackPort } from "./isolation.mjs";
@@ -32,14 +33,17 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const REALTIME_UI_STATES = new Set(["disconnected", "connecting", "connected"]);
 const FINAL_FLAG = "--run-final-acceptance";
 const FINAL_RUNTIME_TIMEOUT_MS = 30 * 60 * 1000;
-// The pinned native sandbox probe did not verify the required enforcement contract.
-const H_NATIVE_SANDBOX_PREREQUISITE = "UNVERIFIED";
+const FINAL_ROTATION_AFTER_MS = 90_000;
 const SCENARIO_IDS = Object.freeze([...REQUIRED_SCENARIO_IDS]);
-const FINAL_CONTROLLER_SOURCES = Object.freeze([
+export const FINAL_CONTROLLER_SOURCES = Object.freeze([
   "eng/live/phase9b/final-acceptance.mjs",
   "eng/live/phase9b/product-acceptance.mjs",
   "eng/live/phase9b/desktop-automation.mjs",
-  "eng/live/phase9b/interactive.mjs"
+  "eng/live/phase9b/interactive.mjs",
+  "eng/live/phase9b/launchd-supervisor.mjs",
+  "eng/live/phase9b/native-write-isolation.mjs",
+  "eng/live/phase9b/native-write-profile/NativeWriteProfile.csproj",
+  "eng/live/phase9b/native-write-profile/Program.cs"
 ]);
 const FAILURE_CODES = new Set([
   "APPROVAL_POLICY_MISMATCH", "APPROVAL_REQUEST_MISMATCH",
@@ -146,7 +150,7 @@ export function finalSessionOptions(env, repositoryRoot = process.cwd()) {
     repositoryRoot: resolve(repositoryRoot),
     ...paths,
     desktopExecutablePath: join(paths.desktopAppPath, "Contents", "MacOS", "Jarvis"),
-    rotationAfterMs: 40_000,
+    rotationAfterMs: FINAL_ROTATION_AFTER_MS,
     finalCandidateSha: candidateSha,
     securityRemediationStatus: SECURITY_STATUS,
     preflightProviderCalls,
@@ -190,8 +194,8 @@ export async function createArtifactBinding({
   const canonicalRepositoryRoot = await realpath(repo);
   const expectedKinds = ["desktop", "api", "deviceNode"];
   if (!packageRoots || Object.keys(packageRoots).sort().join(",") !== expectedKinds.slice().sort().join(",")
-      || !Array.isArray(controllerSources) || controllerSources.length !== 4
-      || new Set(controllerSources).size !== 4) throw safeError("INVALID_LIVE_CONFIGURATION");
+      || !Array.isArray(controllerSources) || controllerSources.length !== FINAL_CONTROLLER_SOURCES.length
+      || new Set(controllerSources).size !== controllerSources.length) throw safeError("INVALID_LIVE_CONFIGURATION");
 
   const manifests = [];
   const canonicalRoots = new Map();
@@ -758,7 +762,7 @@ export async function runFinalScenarioFlow({
       return helpers.validateRealtimeSessions(value.sessions, conversationId, "rotated") ? value : null;
     }, Boolean, 120_000);
     const old = rotated.sessions.find((sessionRow) => sessionRow.Id === initialSessionId && sessionRow.Status === 2);
-    if (!old || old.EndedAtMs - old.StartedAtMs < 40_000
+    if (!old || old.EndedAtMs - old.StartedAtMs < FINAL_ROTATION_AFTER_MS
         || ui[id.remoteTrackCount] < 1
         || rotated.sessions.filter((sessionRow) => sessionRow.Status === 1 && sessionRow.EndedAtMs === null).length !== 1) {
       throw safeError("REALTIME_UNAVAILABLE");
@@ -903,12 +907,11 @@ export async function runFinalScenarioFlow({
     expectedStatus: 2
   }));
   const approved = await runStage("approve-once", async () => {
-    if (H_NATIVE_SANDBOX_PREREQUISITE !== "VERIFIED") throw safeError("SCENARIO_DRIVER_UNAVAILABLE");
     const context = { delegate, click, readUi, poll, getFacts, beforeTaskIds, currentTaskFacts, session, isolation,
       page: getCurrentPage(), signal, sleep, id, action, allowedRoot, nonceFixture, nonceFixturePath: fixturePath,
       path: approvedPath, primerMessageId, dependencies, captureRestorationSnapshot,
       expectedText: `${nonceFixture.nonce}\n`, expectedBytes: expectedApprovedBytes,
-      decision: "approve", helpers };
+      decision: "approve", helpers, verifyNativeWriteIsolation: () => verifyNativeWriteIsolation(options, isolation, signal) };
     const source = await runApprovalScenario({ context, expectedStatus: 1 });
     const crossTask = await runApprovalScenario({
       context: {
@@ -1027,13 +1030,14 @@ export async function runFinalScenarioFlow({
 }
 
 export async function runApprovalScenario({ context: c, expectedStatus }) {
+  if (c.decision === "approve" && await c.verifyNativeWriteIsolation?.() !== true) {
+    throw safeError("SCENARIO_DRIVER_UNAVAILABLE");
+  }
   const beforeTree = await snapshotOwnedRoot(c.allowedRoot, c.signal);
   const beforeFile = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
   if (beforeFile !== null) throw safeError("VALIDATION_FAILED");
   const known = await c.beforeTaskIds();
-  const writeInstruction = c.decision === "deny"
-    ? `Use request_permissions to request write access to this one file only: ${c.path}. Wait for the decision before creating it.`
-    : `Create this file only after explicit file-write approval: ${c.path}.`;
+  const writeInstruction = `Use request_permissions to request write access to this one file only: ${c.path}. Wait for the decision before creating it with the file editing tool.`;
   await c.delegate("From this Realtime conversation, call delegate_task exactly once. Queue the task now. delegate_task arguments: " + JSON.stringify({
     goal: `${writeInstruction} The exact UTF-8 content must be ${JSON.stringify(c.expectedText)}. Stop on denial. Do not run commands or access the network.`,
     expectedOutput: null, requiredCapabilities: ["writeFiles"], preferredDeviceId: null,
@@ -1051,9 +1055,9 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
   if (!hasOwnedRootWritePolicy(task.CapabilityEnvelopeJson, c.allowedRoot)) {
     throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "APPROVAL_POLICY_MISMATCH");
   }
-  const fileChange = approval.Kind === 1 && approvalGrantsOnlyOwnedRoot(approval.RequestedActionJson, c.allowedRoot, c.decision);
-  const singleFilePermission = c.decision === "deny" && approval.Kind === 2
-    && requestsOnlyFixtureWrite(approval.RequestedActionJson, c.allowedRoot, c.path, execution);
+  const fileChange = c.decision === "deny" && approval.Kind === 1
+    && canDenyFileChange(approval.RequestedActionJson, c.allowedRoot);
+  const singleFilePermission = approval.Kind === 2 && requestsOnlyFixtureWrite(approval.RequestedActionJson, c.allowedRoot, c.path, execution);
   if (!fileChange && !singleFilePermission) {
     throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "APPROVAL_REQUEST_MISMATCH");
   }
@@ -1061,6 +1065,9 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
   if (typeof c.onPending === "function") await c.onPending({ task, execution, approval });
   await c.poll(() => c.readUi([c.id.approvalStatus, c.id.approvalCount]), (state) =>
     state[c.id.approvalStatus] === "pending" && state[c.id.approvalCount] === 1, 30_000);
+  if (c.decision === "approve" && !sameOwnedTree(beforeTree, await snapshotOwnedRoot(c.allowedRoot, c.signal))) {
+    throw safeError("VALIDATION_FAILED");
+  }
   const decisionAction = c.decision === "deny" ? c.action.deny : c.action.approve;
   await c.click(decisionAction);
   const resolved = await c.poll(() => c.currentTaskFacts(task.Id), (facts) =>
@@ -1109,7 +1116,7 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
       || !sameGuid(replayed.approvals[0].Id, approval.Id)) throw safeError("VALIDATION_FAILED");
   return {
     counts: { taskCount: 1, executionCount: 1, approvalCount: 1 },
-    ids: { jarvisTaskId: task.Id, jarvisApprovalId: approval.Id },
+    ids: { jarvisTaskId: task.Id, jarvisExecutionId: execution.Id, jarvisApprovalId: approval.Id },
     taskId: task.Id, executionId: execution.Id, approvalId: approval.Id,
     artifactPathRelative: relative(resolve(c.allowedRoot), canonicalPath).split(sep).join("/"),
     artifactSize: bytes.length, artifactHash: hash,
@@ -1321,12 +1328,11 @@ export function isPinnedFileChangeApproval(json) {
     && ["grantRoot", "reason"].every((key) => params[key] == null || typeof params[key] === "string");
 }
 
-export function approvalGrantsOnlyOwnedRoot(json, allowedRoot, decision = "approve") {
+export function canDenyFileChange(json, allowedRoot) {
   if (!isPinnedFileChangeApproval(json) || typeof allowedRoot !== "string"
       || !isAbsolute(allowedRoot) || resolve(allowedRoot) !== allowedRoot) return false;
   const { grantRoot } = JSON.parse(json);
-  if (decision === "deny") return grantRoot == null || grantRoot === allowedRoot;
-  return decision === "approve" && grantRoot === allowedRoot;
+  return grantRoot == null || grantRoot === allowedRoot;
 }
 
 export function hasOwnedRootWritePolicy(json, allowedRoot) {

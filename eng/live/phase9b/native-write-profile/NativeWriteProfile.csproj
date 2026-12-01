@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Jarvis.Application" HintPath="$(DeviceNodePackage)/Jarvis.Application.dll" />
+    <Reference Include="Jarvis.DeviceNode" HintPath="$(DeviceNodePackage)/Jarvis.DeviceNode.dll" />
+  </ItemGroup>
+</Project>

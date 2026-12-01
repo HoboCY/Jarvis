@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sha256File } from "../../scripts/release-manifest.mjs";
 import {
+  FINAL_CONTROLLER_SOURCES,
   assertFrozenCandidate,
   assertDelegationAvailable,
   buildEvidence,
@@ -17,7 +18,7 @@ import {
   finalSessionOptions,
   hasCleanInitialDatabaseFacts,
   hasPersistedAssistantReply,
-  approvalGrantsOnlyOwnedRoot,
+  canDenyFileChange,
   hasOwnedRootWritePolicy,
   isPinnedFileChangeApproval,
   isPersistedUnresumableContinuation,
@@ -205,7 +206,7 @@ test("J continuity requires a persisted assistant reply in the restored session 
   }] }, conversationId, sessionId, 20), false);
 });
 
-test("H accepts only the exact pinned file-write approval and a single owned-root policy", () => {
+test("G recognizes a pinned file change for denial and requires a single owned-root policy", () => {
   const root = "/private/tmp/phase9b-owned-root";
   const approval = {
     itemId: "item-fixed", startedAtMs: 1, threadId: "thread-fixed", turnId: "turn-fixed",
@@ -216,9 +217,9 @@ test("H accepts only the exact pinned file-write approval and a single owned-roo
   assert.equal(isPinnedFileChangeApproval(JSON.stringify({ ...approval, startedAtMs: -1 })), false);
   assert.equal(isPinnedFileChangeApproval(JSON.stringify({ ...approval, grantRoot: undefined })), true);
   assert.equal(isPinnedFileChangeApproval(JSON.stringify({ ...approval, grantRoot: `${root}/..` })), true);
-  assert.equal(approvalGrantsOnlyOwnedRoot(JSON.stringify(approval), root), true);
-  assert.equal(approvalGrantsOnlyOwnedRoot(JSON.stringify({ ...approval, grantRoot: undefined }), root), false);
-  assert.equal(approvalGrantsOnlyOwnedRoot(JSON.stringify({ ...approval, grantRoot: `${root}/..` }), root), false);
+  assert.equal(canDenyFileChange(JSON.stringify(approval), root), true);
+  assert.equal(canDenyFileChange(JSON.stringify({ ...approval, grantRoot: undefined }), root), true);
+  assert.equal(canDenyFileChange(JSON.stringify({ ...approval, grantRoot: `${root}/..` }), root), false);
 
   const policy = { ReadFiles: true, WriteFiles: true, AllowedRoots: [root], RunCommands: false, Network: false };
   assert.equal(hasOwnedRootWritePolicy(JSON.stringify(policy), root), true);
@@ -256,7 +257,7 @@ test("G denies the unique pending file-write request and verifies the original e
     { name: "different turn", kind: 2, request: { ...write, turnId: "other-turn" }, rejected: "APPROVAL_REQUEST_MISMATCH" },
     { name: "different cwd", kind: 2, request: { ...write, cwd: dirname(root) }, rejected: "APPROVAL_REQUEST_MISMATCH" },
     { name: "command request", kind: 0, request: write, rejected: "APPROVAL_REQUEST_MISMATCH" },
-    { name: "approve once rejects permission requests", kind: 2, request: write, decision: "approve", rejected: "SCENARIO_DRIVER_UNAVAILABLE" },
+    { name: "approve once requires the native isolation check", kind: 2, request: write, decision: "approve", rejected: "SCENARIO_DRIVER_UNAVAILABLE" },
     { name: "scope already set", pendingScope: 0, grantRoot: root, beforeClick: true },
     { name: "different pending execution", wrongExecution: true, grantRoot: root, beforeClick: true },
     { name: "different terminal reason", errorCode: "approval_expired", afterClick: true },
@@ -297,6 +298,66 @@ test("G denies the unique pending file-write request and verifies the original e
     }
     assert.deepEqual(clicks, example.rejected || example.beforeClick ? [] : ["deny"]);
   });
+});
+
+test("H approves only the specified native write after verifying isolation, then replays the same decision", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "phase9b-approve-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "approved.txt");
+  const nonce = randomUUID();
+  const fixture = join(root, "phase9b-nonce-fixture.json");
+  const original = JSON.stringify({ schemaVersion: 1, nonce });
+  await writeFile(fixture, original, { mode: 0o600 });
+  const expectedBytes = Buffer.from(nonce + "\n");
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const task = { Id: uuid(41), WorkerKind: 2, Status: 3, CapabilityEnvelopeJson: JSON.stringify({
+    readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [root]
+  }) };
+  const execution = { Id: uuid(42), Status: 2, CodexThreadId: "thread-1", CodexTurnId: "turn-1" };
+  const request = { itemId: "item-1", threadId: execution.CodexThreadId, turnId: execution.CodexTurnId,
+    cwd: root, startedAtMs: 1, permissions: { fileSystem: { write: [path] } } };
+  const approval = { Id: uuid(43), TaskId: task.Id, ExecutionId: execution.Id, Kind: 2, Scope: null, Status: 0,
+    RequestedActionJson: JSON.stringify(request) };
+  const facts = { tasks: [task], executions: [execution], approvals: [approval] };
+  const decisions = [];
+  const context = {
+    decision: "approve", allowedRoot: root, path, expectedText: expectedBytes.toString(), expectedBytes,
+    nonceFixturePath: fixture, nonceFixture: { sha256: digest(original) },
+    verifyNativeWriteIsolation: async () => true,
+    beforeTaskIds: async () => new Set(), getFacts: async () => ({ tasks: [task] }), currentTaskFacts: async () => facts,
+    delegate: async () => {}, page: { clickTestId() {} }, action: { approve: "approve" },
+    id: { approvalStatus: "status", approvalCount: "count", artifactCount: "files", artifactSha256: "hash" },
+    readUi: async () => ({ status: "pending", count: 1, files: 1, hash: digest(expectedBytes) }),
+    poll: async (read, ready) => { const result = await read(); assert.ok(ready(result)); return result; },
+    click: async (action) => {
+      decisions.push(action);
+      await writeFile(path, expectedBytes, { flag: "wx" });
+      approval.Status = 1;
+      approval.Scope = 0;
+      task.Status = 7;
+      execution.Status = 4;
+      execution.ArtifactManifestJson = JSON.stringify([{ path, size: expectedBytes.length, sha256: digest(expectedBytes) }]);
+    },
+    session: { isolation: { localBearer: "test-local", port: 1234 } },
+    dependencies: { fetchImpl: async () => {
+      decisions.push("replay");
+      return { ok: true, status: 200, json: async () => ({ id: approval.Id, status: "approved", scope: "once" }) };
+    } }
+  };
+  const run = (overrides = {}) => runApprovalScenario({ context: { ...context, ...overrides }, expectedStatus: 1 });
+  await assert.rejects(() => run({ verifyNativeWriteIsolation: async () => false }), { code: "SCENARIO_DRIVER_UNAVAILABLE" });
+  approval.Kind = 1;
+  approval.RequestedActionJson = JSON.stringify({ itemId: "item-1", threadId: execution.CodexThreadId,
+    turnId: execution.CodexTurnId, startedAtMs: 1, grantRoot: root });
+  await assert.rejects(() => run(), { code: "SCENARIO_DRIVER_UNAVAILABLE" });
+  approval.Kind = 2;
+  approval.RequestedActionJson = JSON.stringify({ ...request, permissions: { fileSystem: { write: [root] } } });
+  await assert.rejects(() => run(), { code: "SCENARIO_DRIVER_UNAVAILABLE" });
+  assert.deepEqual(decisions, []);
+  approval.RequestedActionJson = JSON.stringify(request);
+  const result = await run();
+  assert.equal(result.artifactHash, digest(expectedBytes));
+  assert.deepEqual(decisions, ["approve", "replay"]);
 });
 
 test("the prompt modes never disclose the fixture nonce", () => {
@@ -668,7 +729,7 @@ test("evidence write failure cannot leave a passing result without its fixed fai
 test("binding hashes package trees and detects any post-run change", async (t) => {
   const fixture = await makeBindingFixture(t);
   const first = await createArtifactBinding(fixture.input);
-  assert.equal(first.entries.length, 8);
+  assert.equal(first.entries.length, 4 + FINAL_CONTROLLER_SOURCES.length);
   assert.equal(sameArtifactBinding(first, first), true);
   await writeFile(join(fixture.packageRoots.desktop, "Contents", "app.bin"), "changed");
   const second = await createArtifactBinding(fixture.input);
@@ -725,13 +786,10 @@ async function makeBindingFixture(t) {
   await writeFile(join(packageRoots.desktop, "Contents", "app.bin"), "desktop fixture");
   await writeFile(join(packageRoots.api, "Jarvis.Api"), "api fixture");
   await writeFile(join(packageRoots.deviceNode, "Jarvis.DeviceNode"), "device fixture");
-  const controllerSources = [];
-  for (let index = 0; index < 4; index += 1) {
-    const relativePath = `eng/live/phase9b/controller-${index}.mjs`;
+  for (const relativePath of FINAL_CONTROLLER_SOURCES) {
     const sourcePath = join(root, relativePath);
-    await mkdir(join(root, "eng/live/phase9b"), { recursive: true });
-    await writeFile(sourcePath, `source ${index}`);
-    controllerSources.push(relativePath);
+    await mkdir(dirname(sourcePath), { recursive: true });
+    await writeFile(sourcePath, relativePath);
   }
   return {
     root,
@@ -739,8 +797,7 @@ async function makeBindingFixture(t) {
     input: {
       repositoryRoot: root,
       candidateSha,
-      packageRoots,
-      controllerSources
+      packageRoots
     }
   };
 }

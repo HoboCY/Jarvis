@@ -99,7 +99,7 @@ Execution order:
    freeze the candidate, and run the complete A–J acceptance from that exact SHA.
 
 The final controller must bind the three launched package trees (Desktop, API,
-Device Node), the four private controller sources, and the frozen SHA in an
+Device Node), the controller sources including the native write check, and the frozen SHA in an
 owner-only build manifest created after rebuilding from the clean candidate.
 Recheck these identities before launching and after the run. Reject credential
 filenames and links outside the package roots before reading package contents.

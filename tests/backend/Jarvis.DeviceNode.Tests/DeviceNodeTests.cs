@@ -250,8 +250,9 @@ public sealed class DeviceNodeTests
             Assert.DoesNotContain("workspace_roots", filesystem, StringComparison.Ordinal);
             var escapedRoot = root.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
             Assert.True(
-                filesystem.Contains($"\"{escapedRoot}\"=\"write\"", StringComparison.Ordinal),
+                filesystem.Contains($"\"{escapedRoot}\"=\"read\"", StringComparison.Ordinal),
                 filesystem);
+            Assert.DoesNotContain($"\"{escapedRoot}\"=\"write\"", filesystem, StringComparison.Ordinal);
             Assert.Contains($"\"{escapedRoot}{Path.DirectorySeparatorChar}.env\"=\"deny\"", filesystem);
             Assert.Contains($"\"{escapedRoot}{Path.DirectorySeparatorChar}**{Path.DirectorySeparatorChar}.env\"=\"deny\"", filesystem);
             Assert.Contains($"permissions.{profile.Id}.network.enabled=true", profile.CliConfigOverrides);

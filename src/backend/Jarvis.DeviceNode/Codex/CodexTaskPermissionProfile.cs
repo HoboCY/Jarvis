@@ -81,14 +81,15 @@ public sealed class CodexTaskPermissionProfile
             $"{TomlKey(":minimal")}={TomlString("read")}"
         };
 
-        var access = policy.WriteFiles
-            ? "write"
-            : policy.ReadFiles ? "read" : null;
-        if (access is not null)
+        // WriteFiles bounds what an approval may grant. A new thread has no write grant yet.
+        if (policy.ReadFiles || policy.WriteFiles)
         {
             foreach (var root in policy.AllowedRoots)
             {
-                filesystemEntries.Add($"{TomlKey(root)}={TomlString(access)}");
+                if (policy.ReadFiles)
+                {
+                    filesystemEntries.Add($"{TomlKey(root)}={TomlString("read")}");
+                }
                 foreach (var sensitivePath in SensitivePaths(root))
                 {
                     filesystemEntries.Add($"{TomlKey(sensitivePath)}={TomlString("deny")}");
