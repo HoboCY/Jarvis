@@ -29,7 +29,7 @@ function validEvidence(overrides = {}) {
     platform: { os: "darwin", arch: "arm64", osVersion: "15.6" },
     toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
     provider: {
-      electronVersion: "44.0.0",
+      electronVersion: "44.9.1",
       realtimeProvider: "AzureOpenAI",
       realtimeModel: "gpt-realtime-2.1-mini",
       realtimeVoice: "alloy",

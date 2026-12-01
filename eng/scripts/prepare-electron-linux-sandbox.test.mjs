@@ -30,7 +30,7 @@ async function createFixture() {
   await mkdir(join(root, "src", "clients", "desktop"), { recursive: true });
   await writeFile(electronBinary, "electron fixture");
   await writeFile(sandboxPath, "sandbox fixture");
-  await writeFile(join(electronRoot, "package.json"), JSON.stringify({ version: "44.0.0" }));
+  await writeFile(join(electronRoot, "package.json"), JSON.stringify({ version: "44.9.1" }));
   await writeFile(join(electronRoot, "path.txt"), "electron\n");
   await writeFile(join(root, "src", "clients", "desktop", "package.json"), "{}\n");
   return { root, electronRoot, electronBinary, sandboxPath };

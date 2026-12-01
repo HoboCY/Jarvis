@@ -153,7 +153,7 @@ test("Desktop scripts expose complete headless and renderer test contracts", asy
 
   assert.equal(
     desktopPackage.devDependencies?.electron ?? desktopPackage.dependencies?.electron,
-    "44.0.0");
+    "44.9.1");
   const rootHeadless = rootPackage.scripts["test:headless"];
   for (const packageName of ["@jarvis/contracts-ts", "@jarvis/realtime-agent", "@jarvis/api-client-ts"]) {
     assert.match(rootHeadless, new RegExp(`--filter ${packageName.replace("@", "\\@")} test`));
