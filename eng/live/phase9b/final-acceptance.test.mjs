@@ -25,6 +25,7 @@ import {
   priorApprovalReplayIsIsolated,
   readFrozenArtifactBinding,
   recoveredTaskInput,
+  runApprovalScenario,
   runFinalScenarioFlow,
   sameRestorationSnapshot,
   runFinalAcceptance,
@@ -227,6 +228,57 @@ test("H accepts only the exact pinned file-write approval and a single owned-roo
   assert.equal(hasOwnedRootWritePolicy(JSON.stringify({ ...policy, Extra: false }), root), false);
 });
 
+test("G denies the unique pending file-write request and verifies the original execution failed on denial", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "phase9b-deny-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const example of [
+    { name: "no grant requested" },
+    { name: "null grant", grantRoot: null },
+    { name: "owned root", grantRoot: root },
+    { name: "different grant", grantRoot: `${root}/..`, beforeClick: true },
+    { name: "scope already set", pendingScope: 0, grantRoot: root, beforeClick: true },
+    { name: "different pending execution", wrongExecution: true, grantRoot: root, beforeClick: true },
+    { name: "different terminal reason", errorCode: "approval_expired", afterClick: true },
+    { name: "different resolved approval", wrongApproval: true, afterClick: true }
+  ]) await t.test(example.name, async () => {
+    const task = { Id: uuid(31), WorkerKind: 2, Status: 3, CapabilityEnvelopeJson: JSON.stringify({
+      readFiles: true, writeFiles: true, runCommands: false, network: false, allowedRoots: [root]
+    }) };
+    const execution = { Id: uuid(32), TaskId: task.Id, Status: 2 };
+    const approval = { Id: uuid(33), TaskId: task.Id, ExecutionId: example.wrongExecution ? uuid(34) : execution.Id,
+      Kind: 1, Status: 0, Scope: example.pendingScope ?? null, RequestedActionJson: JSON.stringify({
+        itemId: "item-1", threadId: "thread-1", turnId: "turn-1", startedAtMs: 1, grantRoot: example.grantRoot
+      }) };
+    const facts = { tasks: [task], executions: [execution], approvals: [approval] };
+    const clicks = [];
+    const context = {
+      decision: "deny", allowedRoot: root, path: join(root, "denied.txt"), expectedText: "test",
+      beforeTaskIds: async () => new Set(), delegate: async () => {}, getFacts: async () => ({ tasks: [task] }),
+      currentTaskFacts: async () => facts, page: { clickTestId() {} }, action: { deny: "deny" },
+      id: { approvalStatus: "status", approvalCount: "count" }, readUi: async () => ({ status: "pending", count: 1 }),
+      poll: async (read, ready) => { const value = await read(); assert.ok(ready(value)); return value; },
+      click: async (action) => {
+        clicks.push(action);
+        approval.Status = 2;
+        approval.Scope = 0;
+        if (example.wrongApproval) facts.approvals = [{ ...approval, Id: uuid(35) }];
+        task.Status = 8;
+        task.ErrorCode = example.errorCode ?? "approval_denied";
+        execution.Status = 5;
+      }
+    };
+    const run = () => runApprovalScenario({ context, expectedStatus: 2 });
+    if (example.beforeClick || example.afterClick) {
+      await assert.rejects(run, { code: example.beforeClick ? "TASK_ORIGIN_INVALID" : "VALIDATION_FAILED" });
+    } else {
+      const result = await run();
+      assert.equal(result.approvalId, approval.Id);
+      assert.equal(result.executionId, execution.Id);
+    }
+    assert.deepEqual(clicks, example.beforeClick ? [] : ["deny"]);
+  });
+});
+
 test("the prompt modes never disclose the fixture nonce", () => {
   const nonce = "123e4567-e89b-42d3-a456-426614174099";
   const fixturePath = "/private/tmp/phase9b-nonce-fixture.json";
@@ -270,8 +322,12 @@ test("J snapshot rejects same-count approval changes and same-basename artifact 
 
   const changedApproval = structuredClone(facts);
   changedApproval[1].approvals[0].Status = 1;
+  changedApproval[1].approvals[0].Scope = 0;
   const changedState = await createRestorationSnapshot(changedApproval, { allowedRoot: root });
   assert.equal(sameRestorationSnapshot(before, changedState), false);
+  const invalidPending = structuredClone(facts);
+  invalidPending[1].approvals[0].Scope = 0;
+  await assert.rejects(createRestorationSnapshot(invalidPending, { allowedRoot: root }), { code: "VALIDATION_FAILED" });
   assert.equal(priorApprovalReplayIsIsolated({
     replayStatus: 200, beforeSnapshot: before, afterSnapshot: changedState,
     beforeTree: tree, afterTree: tree, source, target
@@ -768,7 +824,7 @@ function restorationFacts(identity, artifactPath, artifactHash, artifactSize, ap
       }]) }],
     inputs: [],
     approvals: [{ Id: identity.approvalId, TaskId: taskId, ExecutionId: executionId,
-      Kind: 1, Status: approvalStatus, Scope: 0 }],
+      Kind: 1, Status: approvalStatus, Scope: pending ? null : 0 }],
     notifications: [],
     events: [{ EventType: pending ? "approval.requested" : "approval.approved",
       ClientEventId: `event-${taskId.slice(-4)}` }]

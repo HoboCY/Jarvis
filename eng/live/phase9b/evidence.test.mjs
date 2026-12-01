@@ -293,7 +293,7 @@ test("security remediation is explicit and unresolved security cannot be represe
 });
 
 test("evidence accepts RFC 9562 version 7 Jarvis identifiers", () => {
-  assert.doesNotThrow(() => validateEvidence(validEvidence({
+  const evidence = validEvidence({
     scenarios: [{
       id: "realtime",
       status: "PASS",
@@ -304,11 +304,15 @@ test("evidence accepts RFC 9562 version 7 Jarvis identifiers", () => {
         jarvisConversationId: "0199f1b8-1234-7abc-8def-0123456789ab",
         jarvisRealtimeSessionId: "0199f1b8-1235-7abc-8def-0123456789ab",
         jarvisTaskId: "0199f1b8-1236-7abc-8def-0123456789ab",
+        jarvisExecutionId: "0199f1b8-1239-7abc-8def-0123456789ab",
         jarvisNotificationId: "0199f1b8-1237-7abc-8def-0123456789ab",
         jarvisApprovalId: "0199f1b8-1238-7abc-8def-0123456789ab"
       }
     }]
-  })));
+  });
+  assert.doesNotThrow(() => validateEvidence(evidence));
+  evidence.scenarios[0].ids.jarvisExecutionId = "external-execution";
+  assert.throws(() => validateEvidence(evidence), { code: "INVALID_EVIDENCE" });
 });
 
 test("evidence accepts a bounded Codex auth block and hashed thread and turn ids", () => {

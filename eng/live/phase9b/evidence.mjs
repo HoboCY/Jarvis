@@ -497,6 +497,7 @@ function validateScenario(value, provider) {
       "jarvisConversationId",
       "jarvisRealtimeSessionId",
       "jarvisTaskId",
+      "jarvisExecutionId",
       "jarvisNotificationId",
       "jarvisApprovalId",
       "realtimeSessionIdHash",

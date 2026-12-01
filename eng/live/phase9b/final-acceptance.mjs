@@ -1022,7 +1022,7 @@ export async function runFinalScenarioFlow({
   return { stopped: false, normalQuitPassed: finalUiFacts?.normalQuitPassed === true };
 }
 
-async function runApprovalScenario({ context: c, expectedStatus }) {
+export async function runApprovalScenario({ context: c, expectedStatus }) {
   const beforeTree = await snapshotOwnedRoot(c.allowedRoot, c.signal);
   const beforeFile = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
   if (beforeFile !== null) throw safeError("VALIDATION_FAILED");
@@ -1040,16 +1040,16 @@ async function runApprovalScenario({ context: c, expectedStatus }) {
   const execution = pending.executions[0];
   const approval = pending.approvals[0];
   if (approval.TaskId !== task.Id || approval.ExecutionId !== execution.Id || approval.Kind !== 1
-      || approval.Scope !== 0
+      || approval.Scope !== null
       || c.page === null || typeof c.page?.clickTestId !== "function") throw safeError("TASK_ORIGIN_INVALID");
   if (!hasOwnedRootWritePolicy(task.CapabilityEnvelopeJson, c.allowedRoot)
-      || !approvalGrantsOnlyOwnedRoot(approval.RequestedActionJson, c.allowedRoot)) {
+      || !approvalGrantsOnlyOwnedRoot(approval.RequestedActionJson, c.allowedRoot, c.decision)) {
     throw safeError(c.decision === "approve" ? "SCENARIO_DRIVER_UNAVAILABLE" : "TASK_ORIGIN_INVALID");
   }
   await assertSinglePendingApproval(c, approval.Id);
   if (typeof c.onPending === "function") await c.onPending({ task, execution, approval });
   await c.poll(() => c.readUi([c.id.approvalStatus, c.id.approvalCount]), (state) =>
-    state[c.id.approvalStatus] === "pending" && state[c.id.approvalCount] >= 1, 30_000);
+    state[c.id.approvalStatus] === "pending" && state[c.id.approvalCount] === 1, 30_000);
   const decisionAction = c.decision === "deny" ? c.action.deny : c.action.approve;
   await c.click(decisionAction);
   const resolved = await c.poll(() => c.currentTaskFacts(task.Id), (facts) =>
@@ -1058,12 +1058,15 @@ async function runApprovalScenario({ context: c, expectedStatus }) {
   if (c.decision === "deny") {
     const after = await lstat(c.path).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
     const afterTree = await snapshotOwnedRoot(c.allowedRoot, c.signal);
-    if (after !== null || resolved.approvals.length !== 1
-        || !sameOwnedTree(beforeTree, afterTree)) {
+    if (resolved.approvals.length !== 1 || !sameGuid(resolved.approvals[0].Id, approval.Id)
+        || resolved.tasks[0].ErrorCode !== "approval_denied" || resolved.executions.length !== 1
+        || !sameGuid(resolved.executions[0].Id, execution.Id) || resolved.executions[0].Status !== 5
+        || after !== null || !sameOwnedTree(beforeTree, afterTree)) {
       throw safeError("VALIDATION_FAILED");
     }
     return {
       counts: { taskCount: 1, executionCount: 1, approvalCount: resolved.approvals.length },
+      ids: { jarvisTaskId: task.Id, jarvisExecutionId: execution.Id, jarvisApprovalId: approval.Id },
       taskId: task.Id, executionId: execution.Id, approvalId: approval.Id
     };
   }
@@ -1116,7 +1119,7 @@ async function verifyPriorApprovalReplayWhileDifferentTaskPending(context, sourc
       || sameGuid(target.taskId, source.taskId) || sameGuid(target.executionId, source.executionId)
       || sameGuid(target.approvalId, source.approvalId)
       || !snapshotContainsApproval(beforeSnapshot, source, 1, 0)
-      || !snapshotContainsApproval(beforeSnapshot, target, 0, 0)) {
+      || !snapshotContainsApproval(beforeSnapshot, target, 0, null)) {
     throw safeError("VALIDATION_FAILED");
   }
   const replay = await replayApprovalDecision(context.session, source.approvalId, "approve",
@@ -1281,11 +1284,12 @@ export function isPinnedFileChangeApproval(json) {
     && optional.every((key) => !Object.hasOwn(params, key) || params[key] === null || typeof params[key] === "string");
 }
 
-export function approvalGrantsOnlyOwnedRoot(json, allowedRoot) {
+export function approvalGrantsOnlyOwnedRoot(json, allowedRoot, decision = "approve") {
   if (!isPinnedFileChangeApproval(json) || typeof allowedRoot !== "string"
       || !isAbsolute(allowedRoot) || resolve(allowedRoot) !== allowedRoot) return false;
-  const params = JSON.parse(json);
-  return typeof params.grantRoot === "string" && params.grantRoot === allowedRoot;
+  const { grantRoot } = JSON.parse(json);
+  if (decision === "deny") return grantRoot == null || grantRoot === allowedRoot;
+  return decision === "approve" && grantRoot === allowedRoot;
 }
 
 export function hasOwnedRootWritePolicy(json, allowedRoot) {
@@ -1435,7 +1439,7 @@ export async function createRestorationSnapshot(factsByTask, { allowedRoot, sign
       })),
       approvals: facts.approvals.map((approval) => ({
         id: snapshotId(approval.Id), taskId: snapshotId(approval.TaskId), executionId: snapshotId(approval.ExecutionId),
-        kind: snapshotStatus(approval.Kind), status: snapshotStatus(approval.Status), scope: snapshotStatus(approval.Scope)
+        kind: snapshotStatus(approval.Kind), status: snapshotStatus(approval.Status), scope: approval.Scope
       })),
       notifications: facts.notifications.map((notification) => ({
         id: snapshotId(notification.Id), type: boundedProtocolId(notification.Type) ? notification.Type : null,
@@ -1448,7 +1452,8 @@ export async function createRestorationSnapshot(factsByTask, { allowedRoot, sign
     };
     if (taskProjection.inputs.some((input) => input.id === null || input.taskId === null || input.executionId === null)
         || taskProjection.approvals.some((approval) => approval.id === null || approval.taskId === null
-          || approval.executionId === null || approval.kind === null || approval.status === null || approval.scope === null)
+          || approval.executionId === null || approval.kind === null || approval.status === null
+          || ([1, 2].includes(approval.status) ? ![0, 1].includes(approval.scope) : approval.scope !== null))
         || taskProjection.notifications.some((notification) => notification.id === null || notification.type === null
           || notification.status === null)
         || taskProjection.events.some((event) => event.type === null)) throw safeError("VALIDATION_FAILED");
@@ -1508,9 +1513,9 @@ export function priorApprovalReplayIsIsolated({ replayStatus, beforeSnapshot, af
     && sameRestorationSnapshot(beforeSnapshot, afterSnapshot)
     && sameOwnedTree(beforeTree, afterTree)
     && snapshotContainsApproval(beforeSnapshot, source, 1, 0)
-    && snapshotContainsApproval(beforeSnapshot, target, 0, 0)
+    && snapshotContainsApproval(beforeSnapshot, target, 0, null)
     && snapshotContainsApproval(afterSnapshot, source, 1, 0)
-    && snapshotContainsApproval(afterSnapshot, target, 0, 0);
+    && snapshotContainsApproval(afterSnapshot, target, 0, null);
 }
 
 function snapshotContainsApproval(snapshot, approval, status, scope) {
