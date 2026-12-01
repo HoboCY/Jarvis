@@ -316,10 +316,11 @@ test("H approves only the specified native write after verifying isolation, then
   const execution = { Id: uuid(42), Status: 2, CodexThreadId: "thread-1", CodexTurnId: "turn-1" };
   const request = { itemId: "item-1", threadId: execution.CodexThreadId, turnId: execution.CodexTurnId,
     cwd: root, startedAtMs: 1, permissions: { fileSystem: { write: [path] } } };
-  const approval = { Id: uuid(43), TaskId: task.Id, ExecutionId: execution.Id, Kind: 2, Scope: null, Status: 0,
+  const approval = { Id: uuid(43).toUpperCase(), TaskId: task.Id, ExecutionId: execution.Id, Kind: 2, Scope: null, Status: 0,
     RequestedActionJson: JSON.stringify(request) };
   const facts = { tasks: [task], executions: [execution], approvals: [approval] };
   const decisions = [];
+  let artifactVisible = false;
   const context = {
     decision: "approve", allowedRoot: root, path, expectedText: expectedBytes.toString(), expectedBytes,
     nonceFixturePath: fixture, nonceFixture: { sha256: digest(original) },
@@ -327,8 +328,19 @@ test("H approves only the specified native write after verifying isolation, then
     beforeTaskIds: async () => new Set(), getFacts: async () => ({ tasks: [task] }), currentTaskFacts: async () => facts,
     delegate: async () => {}, page: { clickTestId() {} }, action: { approve: "approve" },
     id: { approvalStatus: "status", approvalCount: "count", artifactCount: "files", artifactSha256: "hash" },
-    readUi: async () => ({ status: "pending", count: 1, files: 1, hash: digest(expectedBytes) }),
-    poll: async (read, ready) => { const result = await read(); assert.ok(ready(result)); return result; },
+    readUi: async (ids) => {
+      if (ids.includes("hash")) assert.ok(artifactVisible, "the renderer has not mounted the artifact hash yet");
+      const state = { status: "pending", count: 1, files: Number(artifactVisible), hash: digest(expectedBytes) };
+      if (ids.includes("files")) artifactVisible = true;
+      return Object.fromEntries(ids.map((id) => [id, state[id]]));
+    },
+    poll: async (read, ready) => {
+      const first = await read();
+      if (ready(first)) return first;
+      const next = await read();
+      assert.ok(ready(next));
+      return next;
+    },
     click: async (action) => {
       decisions.push(action);
       await writeFile(path, expectedBytes, { flag: "wx" });
@@ -339,7 +351,10 @@ test("H approves only the specified native write after verifying isolation, then
       execution.ArtifactManifestJson = JSON.stringify([{ path, size: expectedBytes.length, sha256: digest(expectedBytes) }]);
     },
     session: { isolation: { localBearer: "test-local", port: 1234 } },
-    dependencies: { fetchImpl: async () => {
+    dependencies: { fetchImpl: async (_url, init) => {
+      const desktopRequestId = `approval-decision:${uuid(43)}:approve:once`;
+      assert.equal(init.headers["Idempotency-Key"], desktopRequestId);
+      assert.equal(JSON.parse(init.body).clientRequestId, desktopRequestId);
       decisions.push("replay");
       return { ok: true, status: 200, json: async () => ({ id: approval.Id, status: "approved", scope: "once" }) };
     } }
@@ -390,7 +405,7 @@ test("J snapshot rejects same-count approval changes and same-basename artifact 
   const source = { taskId: uuid(1), executionId: uuid(2), approvalId: uuid(3) };
   const target = { taskId: uuid(4), executionId: uuid(5), approvalId: uuid(6) };
   const facts = [
-    restorationFacts(source, firstPath, artifactHash, artifactBytes.length, 1),
+    restorationFacts(source, firstPath, artifactHash.toUpperCase(), artifactBytes.length, 1),
     restorationFacts(target, null, null, 0, 0)
   ];
   const before = await createRestorationSnapshot(facts, { allowedRoot: root });

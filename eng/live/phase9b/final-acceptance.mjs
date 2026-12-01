@@ -1106,7 +1106,11 @@ export async function runApprovalScenario({ context: c, expectedStatus }) {
       || (await readNonceFixture(c.nonceFixturePath, c.allowedRoot)).sha256 !== c.nonceFixture.sha256) {
     throw safeError("VALIDATION_FAILED");
   }
-  const uiArtifact = await c.poll(() => c.readUi([c.id.artifactCount, c.id.artifactSha256]), (state) =>
+  const uiArtifact = await c.poll(async () => {
+    const state = await c.readUi([c.id.artifactCount]);
+    if (state[c.id.artifactCount] < 1) return state;
+    return { ...state, ...await c.readUi([c.id.artifactSha256]) };
+  }, (state) =>
     state[c.id.artifactCount] >= 1 && state[c.id.artifactSha256] === hash, 60_000);
   await replayApprovalDecision(c.session, approval.Id, c.decision, c.dependencies?.fetchImpl ?? globalThis.fetch, c.signal);
   const replayed = await c.currentTaskFacts(task.Id);
@@ -1509,7 +1513,8 @@ export async function createRestorationSnapshot(factsByTask, { allowedRoot, sign
       if (!plainObject(entry)) throw safeError("VALIDATION_FAILED");
       const path = entry.Path ?? entry.path;
       const size = entry.Size ?? entry.size;
-      const sha256 = entry.Sha256 ?? entry.sha256;
+      const declaredHash = entry.Sha256 ?? entry.sha256;
+      const sha256 = typeof declaredHash === "string" ? declaredHash.toLowerCase() : null;
       if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path
           || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024
           || !SHA256_PATTERN.test(sha256 ?? "")) throw safeError("VALIDATION_FAILED");
@@ -1524,7 +1529,7 @@ export async function createRestorationSnapshot(factsByTask, { allowedRoot, sign
       const bytes = await readFile(path);
       checkAbort(signal);
       const actualHash = createHash("sha256").update(bytes).digest("hex");
-      if (bytes.length !== size || actualHash !== sha256.toLowerCase()) throw safeError("VALIDATION_FAILED");
+      if (bytes.length !== size || actualHash !== sha256) throw safeError("VALIDATION_FAILED");
       artifacts.push({
         taskId: taskProjection.id,
         path: relative(canonicalRoot, canonicalPath).split(sep).join("/"),
@@ -1598,7 +1603,7 @@ async function replayApprovalDecision(session, approvalId, decision, fetcher, si
       || !["approve", "deny"].includes(decision)
       || typeof session?.isolation?.localBearer !== "string") throw safeError("VALIDATION_FAILED");
   const scope = "once";
-  const clientRequestId = `approval-decision:${idempotencyApprovalId}:${decision}:${scope}`;
+  const clientRequestId = `approval-decision:${idempotencyApprovalId.toLowerCase()}:${decision}:${scope}`;
   const timeoutSignal = AbortSignal.timeout(10_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const response = await fetcher(`http://127.0.0.1:${session.isolation.port}/api/v1/approvals/${approvalId}/decision`, {
