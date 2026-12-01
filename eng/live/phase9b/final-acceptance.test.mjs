@@ -29,6 +29,7 @@ import {
   runApprovalScenario,
   runFinalScenarioFlow,
   sameRestorationSnapshot,
+  sameRestoredIds,
   runFinalAcceptance,
   sameArtifactBinding
 } from "./final-acceptance.mjs";
@@ -187,6 +188,16 @@ test("B waits while connecting, clicks only disconnected once, and fails fast on
       { id: "realtime", status: "FAIL", errorCategory: "REALTIME_UNAVAILABLE" }
     ]);
   }
+});
+
+test("J restores the same task and notification UUIDs from SQLite regardless of hex case or row order", () => {
+  const expected = [uuid(201), uuid(202)];
+  const restored = expected.map((id) => id.toUpperCase()).reverse();
+  assert.equal(sameRestoredIds(expected, restored), true);
+  assert.equal(sameRestoredIds(expected, [restored[0], uuid(203)]), false);
+  assert.equal(sameRestoredIds(expected, [restored[0], restored[0]]), false);
+  assert.equal(sameRestoredIds([expected[0], expected[0].toUpperCase()], expected), false);
+  assert.equal(sameRestoredIds(expected, restored.slice(1)), false);
 });
 
 test("J continuity requires a persisted assistant reply in the restored session at a new sequence", () => {

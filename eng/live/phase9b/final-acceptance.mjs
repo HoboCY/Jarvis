@@ -979,8 +979,8 @@ export async function runFinalScenarioFlow({
       const terminalCount = facts.tasks.filter((task) => [7, 8, 9].includes(task.Status)).length;
       return ui[id.appStatus] === "ready" && sameGuid(ui[id.conversationId], conversationId)
         && ui[id.realtimeStatus] === "connected" && ui[id.signalrStatus] === "connected"
-        && facts.conversationCount === 1 && sameSet(expectedTaskIds, facts.tasks.map((task) => task.Id))
-        && sameSet(expectedNotificationIds, facts.notifications.map((item) => item.Id))
+        && facts.conversationCount === 1 && sameRestoredIds(expectedTaskIds, facts.tasks.map((task) => task.Id))
+        && sameRestoredIds(expectedNotificationIds, facts.notifications.map((item) => item.Id))
         && ui[id.taskCount] === facts.tasks.length - terminalCount && ui[id.terminalTaskCount] === terminalCount
         && ui[id.notificationCount] === unreadNotificationCount(facts.notifications)
         && ui[id.artifactRestoreStatus] === "complete"
@@ -1003,7 +1003,7 @@ export async function runFinalScenarioFlow({
       ]);
       return sameGuid(ui[id.conversationId], conversationId) && ui[id.realtimeStatus] === "connected"
         && ui[id.signalrStatus] === "connected" && facts.conversationCount === 1
-        && sameSet(expectedTaskIds, facts.tasks.map((task) => task.Id))
+        && sameRestoredIds(expectedTaskIds, facts.tasks.map((task) => task.Id))
         && facts.messageProgress.count > beforeProgress.count
         && facts.messageProgress.maxSequence > beforeProgress.maxSequence
         && hasPersistedAssistantReply(facts, conversationId, restoredSessionId, beforeProgress.maxSequence)
@@ -1629,9 +1629,11 @@ async function replayApprovalDecision(session, approvalId, decision, fetcher, si
   return { status: response.status };
 }
 
-function sameSet(left, right) {
-  return Array.isArray(left) && Array.isArray(right) && left.length === right.length
-    && new Set(left).size === left.length && left.every((value) => right.includes(value));
+export function sameRestoredIds(expected, observed) {
+  if (!Array.isArray(expected) || !Array.isArray(observed) || expected.length !== observed.length) return false;
+  const remaining = new Set(expected.map(snapshotId));
+  return !remaining.has(null) && remaining.size === expected.length
+    && observed.every((id) => remaining.delete(snapshotId(id)));
 }
 
 function sortedIds(values) {
