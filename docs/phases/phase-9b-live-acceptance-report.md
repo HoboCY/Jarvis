@@ -2,9 +2,21 @@
 
 ## 2026-12-01 桌面审批与冷启动
 
-冻结提交 `02b2c8d` 的 H/J 定向实机运行 `afb2f1a6-d922-455c-9d8d-d600ac72a0c7` 结果为 `LIVE_PARTIAL`。H 的第一个任务经桌面一次性批准后写入 37 字节，落盘文件、持久化产物清单和桌面显示的 SHA-256 一致，同一审批决定重放成功。第二条委派消息已持久化，180 秒内仍只有第一个任务，跨任务审批隔离检查超时。H 记为 `FAIL`，J 记为 `UNVERIFIED`。本轮使用 2 次 provider 请求、1 个 Realtime 连接、1 次委派、1 个 Codex 任务，重试为 0。桌面正常退出，运行目录清理通过。
+冻结提交 `4e6d4bd`（`4e6d4bdbcd1beb2fb832636780e34851bada74d5`）的 macOS ARM64 打包桌面 H/J 定向实机运行 `8313c2d2-7553-4e48-a73f-30598c4a0e70` 中，**H（`approve-once`）与 J（`cold-start`）全部 `PASS`**（定向证据包整体按范围记为 `LIVE_PARTIAL / STOPPED`，已通过 `phase9b:validate-live-evidence` 校验，SHA-256 `510e1f6b8362937d5431e92f02fcafd5a7856dd658e05fc653630385662a0f1d`）。
 
-桌面现支持 `/task 任务内容`，通过 Realtime 的单次回复显式选择 `delegate_task`。修订后的候选仅进行离线验证，H/J 仍待实机复验。
+| 验收项 | 实机结果（Run `8313c2d2-7553-4e48-a73f-30598c4a0e70`） |
+| --- | --- |
+| H — 一次性审批与跨任务隔离（`approve-once`） | `PASS`（49.405s）。打包 Device Node 通过原生写隔离校验；首条 `/task` 经桌面一次性批准后写入 37 字节文件，落盘内容、持久化产物清单和桌面显示的 SHA-256 一致（`0409bee45c3d50d9d478753e59b29a4115e4dd40b59475b91728aef0a5440cdd`），且原审批决定重放通过（Task `01A2314D-3586-750B-A1D7-4657B98364E1`、Execution `01A2314D-35E2-7E18-BB66-ACE1B11ADA13`、Approval `01A2314D-649D-7F00-8519-75D3C8339D7F`）。第二条 `/task` 进入单文件写权限待审批后，重放首条审批返回 `HTTP 200` 且在 3 秒内 16 次独立快照与目录观测中未影响第二条任务、审批或文件；随后桌面拒绝第二条任务（`approval_denied`，无第二文件写入）。 |
+| J — 冷启动恢复与连续性（`cold-start`） | `PASS`（11.556s，Conversation `01a2314c-f4a1-7607-a2d7-1a6c0a5410c9`）。桌面正常退出关闭首个 Realtime 会话，重启 API 与桌面后完整恢复原会话、2 条终态任务、4 条通知、2 条审批（`Approved/Once` 与 `Denied/Once`）及 1 份产物（`artifactRestoreStatus=complete`，SHA-256 一致）；续发普通消息在同一会话推进序列 `10 -> 12` 且未改动既有任务、审批或产物；二次正常退出后 2 个 Realtime 会话均关闭。 |
+
+本轮预算、绑定与清理全部通过：使用 4/4 provider 请求、2/2 Realtime 连接、2/2 委派、2/2 Codex 任务、0/0 重试；包与控制器 1,346 项绑定校验通过，桌面正常退出且运行目录与 launchd 任务已清理。结合 `454f508` 已通过的 A–G 与 I（Run `32a7e858-c1e1-45f3-8132-86eb070605e6`），PR #9 的 A–J 十项桌面实机场景均已获得打包实机通过证据（单次定向 H/J 证据保持 `LIVE_PARTIAL` 标记，不冒充单次合跑 A–J 全量包）。
+
+本轮前置诊断与历史尝试记录：
+
+- 冻结提交 `5570964`（Electron `44.9.1`，重打包并通过 Keychain 持久化/重启冒烟、原生写隔离与 1,346 项绑定）的定向 H/J 运行 `0c7024b5-5757-4972-a749-48a12ecf1329` 验证了 `/task` 对两条任务的连续委派和首条 37 字节审批写入（SHA-256 `307b2aa388ce6ff1d809ebce7b75134ae671c117a2e48d95f349f056b6c31317`），但在跨任务重放快照检查处以 `VALIDATION_FAILED` 停止（2 provider 请求、1 Realtime 连接、2 委派、2 Codex 任务、0 重试；退出、绑定与清理通过）。根因是 `runApprovalScenario` 在等待桌面渲染待审批和完成 `approval.requested` 通知的 `markDelivered` 回执（`Pending -> Delivered`）之前就触发 `onPending` 拍摄快照。
+- 提交 `4e6d4bd` 修复了 `runApprovalScenario` 与冷启动前快照的等待顺序并补充回归测试，Phase 9B 离线合同通过 `254/254`，`eslint .` 通过；复用未变动的 `5570964` 打包产物重新生成 1,346 项绑定并完成独立隔离 Codex `0.154.0` 登录。
+- `4e6d4bd` 首次定向尝试 `4d53c4c2-76e6-4a2d-bb45-bfee5d6de404` 在进入 H/J 前因启动自动连接按钮竞态停止于 `connect`（1 provider 请求、0 Realtime 连接；清理与绑定通过）；复用同一保留登录后的重跑 `8313c2d2-7553-4e48-a73f-30598c4a0e70` 完整通过 H 与 J。
+- 更早冻结提交 `02b2c8d` 的 H/J 定向实机运行 `afb2f1a6-d922-455c-9d8d-d600ac72a0c7` 结果为 `LIVE_PARTIAL`。H 的第一个任务经桌面一次性批准后写入 37 字节，落盘文件、持久化产物清单和桌面显示的 SHA-256 一致，同一审批决定重放成功。第二条委派消息已持久化，180 秒内仍只有第一个任务，跨任务审批隔离检查超时。H 记为 `FAIL`，J 记为 `UNVERIFIED`。本轮使用 2 次 provider 请求、1 个 Realtime 连接、1 次委派、1 个 Codex 任务，重试为 0。桌面正常退出，运行目录清理通过。随后 `e5485c3` 新增了 `/task 任务内容` 显式委派命令。
 
 ## 2026-11-30 交付状态
 
