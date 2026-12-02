@@ -63,7 +63,10 @@ public sealed partial class JarvisAgentHarness(
                 var count = turnContext.IncrementToolInvocationCount();
                 if (count > MaxToolCallsPerTurn)
                 {
-                    LogToolBudgetExceeded(logger, toolName, MaxToolCallsPerTurn);
+                    if (logger.IsEnabled(LogLevel.Warning))
+                    {
+                        LogToolBudgetExceeded(logger, toolName, MaxToolCallsPerTurn);
+                    }
                     turnContext.RecordAction(new TextAgentActionResult(
                         toolName,
                         false,
@@ -77,12 +80,11 @@ public sealed partial class JarvisAgentHarness(
                 try
                 {
                     var result = await next(invocationContext, token);
-                    LogToolCompleted(
-                        logger,
-                        toolName,
-                        Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
-                        count,
-                        MaxToolCallsPerTurn);
+                    if (logger.IsEnabled(LogLevel.Information))
+                    {
+                        var elapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1);
+                        LogToolCompleted(logger, toolName, elapsedMs, count, MaxToolCallsPerTurn);
+                    }
                     return result;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -91,17 +93,18 @@ public sealed partial class JarvisAgentHarness(
                 }
                 catch (Exception exception)
                 {
-                    LogToolFailed(
-                        logger,
-                        toolName,
-                        exception.GetType().Name,
-                        Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1));
+                    var exceptionType = exception.GetType().Name;
+                    if (logger.IsEnabled(LogLevel.Warning))
+                    {
+                        var elapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1);
+                        LogToolFailed(logger, toolName, exceptionType, elapsedMs);
+                    }
                     turnContext.RecordAction(new TextAgentActionResult(
                         toolName,
                         false,
-                        Detail: $"Tool execution failed ({exception.GetType().Name})."));
+                        Detail: $"Tool execution failed ({exceptionType})."));
                     return JsonSerializer.Serialize(
-                        new { error = $"Tool '{toolName}' could not complete ({exception.GetType().Name})." },
+                        new { error = $"Tool '{toolName}' could not complete ({exceptionType})." },
                         JsonOptions);
                 }
             })
