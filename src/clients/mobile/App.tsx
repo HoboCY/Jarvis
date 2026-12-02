@@ -222,6 +222,10 @@ export default function App(): React.JSX.Element {
   const [audioPolicy, setAudioPolicy] = useState<"system" | "speaker">(services.audio.requestedOutputPolicy);
   const [emailAccounts, setEmailAccounts] = useState<MobileEmailAccount[]>([]);
   const [emailBusy, setEmailBusy] = useState(false);
+  const [monitorEnabled, setMonitorEnabled] = useState(true);
+  const [monitorIntervalMinutes, setMonitorIntervalMinutes] = useState(10);
+  const [monitorUseAi, setMonitorUseAi] = useState(true);
+  const [monitorSummary, setMonitorSummary] = useState<string>();
   const [lastAgentReply, setLastAgentReply] = useState<string>();
   const [, setFeedRevision] = useState(0);
 
@@ -248,8 +252,57 @@ export default function App(): React.JSX.Element {
       if (Array.isArray(response.accounts)) {
         setEmailAccounts(response.accounts);
       }
+      const monitor = await services.session.getJson<{
+        enabled: boolean;
+        intervalMinutes: number;
+        useAiClassification: boolean;
+        lastSummary?: string | null;
+      }>("/api/v1/email/monitor");
+      setMonitorEnabled(monitor.enabled);
+      setMonitorIntervalMinutes(monitor.intervalMinutes);
+      setMonitorUseAi(monitor.useAiClassification);
+      setMonitorSummary(monitor.lastSummary ?? undefined);
     } catch {
       // Unpaired or unreachable backend; keep current state cleanly.
+    }
+  }
+
+  async function toggleEmailMonitor(): Promise<void> {
+    setEmailBusy(true);
+    try {
+      const updated = await services.session.putJson<{
+        enabled: boolean;
+        intervalMinutes: number;
+        useAiClassification: boolean;
+        lastSummary?: string | null;
+      }>("/api/v1/email/monitor", {
+        enabled: !monitorEnabled,
+        intervalMinutes: monitorIntervalMinutes,
+        maxEmailsPerCheck: 15,
+        useAiClassification: monitorUseAi
+      });
+      setMonitorEnabled(updated.enabled);
+      setMonitorSummary(updated.lastSummary ?? undefined);
+    } catch {
+      setStatus("巡检设置更新失败");
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function runEmailMonitorNow(): Promise<void> {
+    setEmailBusy(true);
+    try {
+      const result = await services.session.postJson<{ summary?: string }>("/api/v1/email/monitor/run-now", {});
+      if (result.summary) {
+        setMonitorSummary(result.summary);
+      }
+      await services.feed.refresh();
+      syncFeedState();
+    } catch {
+      setStatus("立即巡检失败");
+    } finally {
+      setEmailBusy(false);
     }
   }
 
@@ -667,6 +720,18 @@ export default function App(): React.JSX.Element {
             <Button title="刷新状态" onPress={() => void refreshEmailAccounts()} disabled={emailBusy} />
           </View>
         )}
+        <View style={styles.taskRow}>
+          <Text style={styles.feedText}>
+            重要邮件巡检：{monitorEnabled ? `已启用（每 ${monitorIntervalMinutes} 分钟）` : "已暂停"}
+            {monitorSummary ? ` · ${monitorSummary}` : ""}
+          </Text>
+          <Button
+            title={monitorEnabled ? "暂停巡检" : "开启巡检"}
+            onPress={() => void toggleEmailMonitor()}
+            disabled={emailBusy}
+          />
+          <Button title="立即巡检" onPress={() => void runEmailMonitorNow()} disabled={emailBusy} />
+        </View>
         <TextInput value={draft} onChangeText={setDraft} placeholder="直接输入任务或消息（如：帮我整理未读邮件）" style={styles.messageInput} multiline />
         {lastAgentReply ? <Text style={styles.hint}>Jarvis：{lastAgentReply}</Text> : null}
         <View style={styles.row}>

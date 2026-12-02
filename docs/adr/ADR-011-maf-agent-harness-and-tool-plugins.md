@@ -8,7 +8,7 @@
   4. 外部系统能力以 **Tool Plugin（`IAgentToolPlugin` 输出 MAF `AITool`）** 形式注册到 Harness，首批落地：
      - `TaskToolsPlugin`：`delegate_task`、`get_task_status`、`cancel_task`
      - `MemoryToolsPlugin`：`remember_fact`
-     - `EmailTriageToolPlugin`：`list_email_accounts`、`list_emails`、`read_email`、`propose_email_action`（支持 Outlook / Microsoft Graph 与 Gmail REST API；读操作与高风险写操作严格分离，写操作默认仅输出待确认提案，不静默修改用户邮箱）。
+     - `EmailTriageToolPlugin`：`list_email_accounts`、`list_emails`、`read_email`、`propose_email_action`、`get_email_monitor_status`、`configure_email_monitor`（支持 Outlook / Microsoft Graph 与 Gmail REST API；读操作与高风险写操作严格分离，写操作默认仅输出待确认提案，不静默修改用户邮箱）。
   5. 邮箱接入采用 **公共 OAuth 端点预置 + 应用级 ClientId 一次配置 + 用户自助 OAuth2 PKCE 登录**：
      - 微软 Entra / Graph 与 Google OAuth / Gmail 的公共端点与只读 Scope 预置在 `appsettings.json` 与 `EmailOptions`；
      - 新增 `EmailConnections` 数据表（按 `(UserId, Provider)` 唯一索引），Refresh Token 经 ASP.NET Core Data Protection（用途 `Jarvis.EmailConnections.RefreshToken.v1`）加密存储；

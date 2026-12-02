@@ -165,6 +165,18 @@ export class MobileApiSession {
     return readJson<T>(response);
   }
 
+  public async putJson<T>(path: string, body: unknown, options: MobileRequestOptions = {}): Promise<T> {
+    const headers = headersFrom(options.headers);
+    headers.set("Content-Type", "application/json");
+    const response = await this.request(path, {
+      ...options,
+      method: "PUT",
+      headers,
+      body: JSON.stringify(body)
+    });
+    return readJson<T>(response);
+  }
+
   public async revoke(): Promise<void> {
     // A transport failure does not prove that the server revoked the session;
     // request() leaves both process-local access and durable refresh intact so

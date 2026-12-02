@@ -47,6 +47,28 @@ public static class EmailEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized);
 
+        group.MapGet("/monitor", GetMonitorStatusAsync)
+            .RequireAuthorization()
+            .WithName("GetEmailMonitorStatus")
+            .WithSummary("Gets scheduled important-email monitor preferences and last scan summary.")
+            .Produces<EmailMonitorSettingsResponse>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
+        group.MapPut("/monitor", UpdateMonitorSettingsAsync)
+            .RequireAuthorization()
+            .WithName("UpdateEmailMonitorSettings")
+            .WithSummary("Updates scheduled important-email monitor preferences and VIP/keyword rules.")
+            .Produces<EmailMonitorSettingsResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
+        group.MapPost("/monitor/run-now", RunMonitorNowAsync)
+            .RequireAuthorization()
+            .WithName("RunEmailMonitorNow")
+            .WithSummary("Immediately scans connected mailboxes for new important emails and creates notifications.")
+            .Produces<RunEmailMonitorResponse>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
         return endpoints;
     }
 
@@ -166,6 +188,49 @@ public static class EmailEndpoints
 
         var result = await service.DisconnectAsync(userId, parsedProvider, cancellationToken);
         return TypedResults.Ok(result);
+    }
+
+    private static async Task<IResult> GetMonitorStatusAsync(
+        HttpContext httpContext,
+        EmailMonitorService service,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        var response = await service.GetStatusAsync(userId, cancellationToken);
+        return TypedResults.Ok(response);
+    }
+
+    private static async Task<IResult> UpdateMonitorSettingsAsync(
+        UpdateEmailMonitorRequest request,
+        HttpContext httpContext,
+        EmailMonitorService service,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        var response = await service.UpdateSettingsAsync(userId, request, cancellationToken);
+        return TypedResults.Ok(response);
+    }
+
+    private static async Task<IResult> RunMonitorNowAsync(
+        HttpContext httpContext,
+        EmailMonitorService service,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        var response = await service.RunForUserAsync(userId, manualTrigger: true, cancellationToken);
+        return TypedResults.Ok(response);
     }
 
     private static bool TryParseProvider(string? value, out EmailProviderKind provider)

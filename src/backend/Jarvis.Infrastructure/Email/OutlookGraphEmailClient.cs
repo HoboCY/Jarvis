@@ -220,16 +220,16 @@ public sealed class OutlookGraphEmailClient(
 
         var form = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["client_id"] = settings.ClientId,
+            ["client_id"] = settings.ClientId.Trim(),
             ["grant_type"] = "refresh_token",
-            ["refresh_token"] = refreshToken ?? string.Empty,
+            ["refresh_token"] = refreshToken?.Trim() ?? string.Empty,
             ["scope"] = string.IsNullOrWhiteSpace(settings.Scopes)
                 ? "https://graph.microsoft.com/Mail.Read offline_access"
                 : settings.Scopes.Trim()
         };
         if (!string.IsNullOrWhiteSpace(settings.ClientSecret))
         {
-            form["client_secret"] = settings.ClientSecret;
+            form["client_secret"] = settings.ClientSecret.Trim();
         }
 
         return await tokenCache.GetOrRefreshAsync(
@@ -242,7 +242,8 @@ public sealed class OutlookGraphEmailClient(
 
     private static Uri EnsureTrailingSlash(string value)
     {
-        var normalized = value.EndsWith('/') ? value : $"{value}/";
+        var trimmed = value.Trim();
+        var normalized = trimmed.EndsWith('/') ? trimmed : $"{trimmed}/";
         return new Uri(normalized, UriKind.Absolute);
     }
 

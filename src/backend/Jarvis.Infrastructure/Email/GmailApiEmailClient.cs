@@ -207,19 +207,19 @@ public sealed class GmailApiEmailClient(
 
         var form = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["client_id"] = settings.ClientId,
+            ["client_id"] = settings.ClientId.Trim(),
             ["grant_type"] = "refresh_token",
-            ["refresh_token"] = refreshToken ?? string.Empty
+            ["refresh_token"] = refreshToken?.Trim() ?? string.Empty
         };
         if (!string.IsNullOrWhiteSpace(settings.ClientSecret))
         {
-            form["client_secret"] = settings.ClientSecret;
+            form["client_secret"] = settings.ClientSecret.Trim();
         }
 
         return await tokenCache.GetOrRefreshAsync(
             cacheKey: cacheKey,
             staticAccessToken: staticAccessToken,
-            tokenEndpoint: new Uri(settings.TokenEndpoint, UriKind.Absolute),
+            tokenEndpoint: new Uri(settings.TokenEndpoint.Trim(), UriKind.Absolute),
             formFields: form,
             cancellationToken: cancellationToken);
     }
@@ -358,7 +358,8 @@ public sealed class GmailApiEmailClient(
 
     private static Uri EnsureTrailingSlash(string value)
     {
-        var normalized = value.EndsWith('/') ? value : $"{value}/";
+        var trimmed = value.Trim();
+        var normalized = trimmed.EndsWith('/') ? trimmed : $"{trimmed}/";
         return new Uri(normalized, UriKind.Absolute);
     }
 

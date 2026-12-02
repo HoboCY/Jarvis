@@ -236,6 +236,25 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IEmailProviderClient, OutlookGraphEmailClient>();
         services.AddScoped<IEmailProviderClient, GmailApiEmailClient>();
         services.AddScoped<EmailToolService>();
+        services.AddOptions<EmailMonitorOptions>()
+            .Bind(configuration.GetSection(EmailMonitorOptions.SectionName))
+            .Validate(options => options.PollingIntervalMs is >= 100 and <= 3_600_000, "EmailMonitor:PollingIntervalMs must be between 100 and 3600000.")
+            .Validate(options => options.DefaultIntervalMinutes is >= 1 and <= 1440, "EmailMonitor:DefaultIntervalMinutes must be between 1 and 1440.")
+            .Validate(options => options.LookbackHours is >= 1 and <= 168, "EmailMonitor:LookbackHours must be between 1 and 168.")
+            .Validate(options => options.MaxNotificationsPerCycle is >= 1 and <= 25, "EmailMonitor:MaxNotificationsPerCycle must be between 1 and 25.")
+            .ValidateOnStart();
+        services.AddSingleton(serviceProvider =>
+        {
+            var monitorOptions = serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<EmailMonitorOptions>>().Value;
+            return new EmailMonitorRuntimeOptions(
+                monitorOptions.DefaultIntervalMinutes,
+                monitorOptions.LookbackHours,
+                monitorOptions.MaxNotificationsPerCycle);
+        });
+        services.AddScoped<IEmailMonitorStore, EfEmailMonitorStore>();
+        services.AddScoped<IEmailImportanceClassifier, LlmEmailImportanceClassifier>();
+        services.AddScoped<EmailMonitorService>();
+        services.AddHostedService<EmailMonitorHostedService>();
         services.AddSingleton<ITextAgentChatClientFactory, ConfiguredChatClientFactory>();
         services.AddScoped<IAgentToolPlugin, TaskToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, MemoryToolsPlugin>();

@@ -115,6 +115,26 @@ type DesktopEmailAccount = {
   detail: string | null;
 };
 
+type DesktopEmailMonitorSettings = {
+  enabled: boolean;
+  intervalMinutes: number;
+  maxEmailsPerCheck: number;
+  useAiClassification: boolean;
+  vipSenders: string[];
+  importantKeywords: string[];
+  lastCheckedAtMs: number | null;
+  lastSummary: string | null;
+  lastError: string | null;
+  connectedAccountCount: number;
+};
+
+function parseRuleTextList(value: string): string[] {
+  return value
+    .split(/[,，\n]/)
+    .map(item => item.trim())
+    .filter(item => item.length > 0);
+}
+
 function workspaceLabel(path: string): string {
   const normalized = path.replace(/[\\/]+$/, "");
   const parts = normalized.split(/[\\/]/);
@@ -729,6 +749,11 @@ export function App() {
   const [emailAccounts, setEmailAccounts] = useState<readonly DesktopEmailAccount[]>([]);
   const [emailBusyProvider, setEmailBusyProvider] = useState<"outlook" | "gmail" | undefined>();
   const [emailNotice, setEmailNotice] = useState<string | undefined>();
+  const [emailMonitor, setEmailMonitor] = useState<DesktopEmailMonitorSettings | undefined>();
+  const [monitorBusy, setMonitorBusy] = useState(false);
+  const [monitorNotice, setMonitorNotice] = useState<string | undefined>();
+  const [vipInput, setVipInput] = useState("");
+  const [keywordInput, setKeywordInput] = useState("");
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const controller = useRef<DesktopRealtimeController | undefined>(undefined);
   const shutdownStarted = useRef(false);
@@ -1774,6 +1799,94 @@ export function App() {
     }
   }
 
+  function applyEmailMonitorResponse(value: unknown): DesktopEmailMonitorSettings | undefined {
+    if (typeof value !== "object" || value === null || !("enabled" in value)) {
+      return undefined;
+    }
+    const item = value as Record<string, unknown>;
+    const vipSenders = Array.isArray(item.vipSenders)
+      ? item.vipSenders.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const importantKeywords = Array.isArray(item.importantKeywords)
+      ? item.importantKeywords.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const parsed: DesktopEmailMonitorSettings = {
+      enabled: item.enabled === true,
+      intervalMinutes: typeof item.intervalMinutes === "number" ? item.intervalMinutes : 10,
+      maxEmailsPerCheck: typeof item.maxEmailsPerCheck === "number" ? item.maxEmailsPerCheck : 15,
+      useAiClassification: item.useAiClassification !== false,
+      vipSenders,
+      importantKeywords,
+      lastCheckedAtMs: typeof item.lastCheckedAtMs === "number" ? item.lastCheckedAtMs : null,
+      lastSummary: typeof item.lastSummary === "string" ? item.lastSummary : null,
+      lastError: typeof item.lastError === "string" ? item.lastError : null,
+      connectedAccountCount: typeof item.connectedAccountCount === "number" ? item.connectedAccountCount : 0
+    };
+    setEmailMonitor(parsed);
+    setVipInput(vipSenders.join(", "));
+    setKeywordInput(importantKeywords.join(", "));
+    return parsed;
+  }
+
+  async function refreshEmailMonitor(): Promise<void> {
+    if (typeof window.jarvis.getEmailMonitor !== "function") {
+      return;
+    }
+    try {
+      const value = await window.jarvis.getEmailMonitor();
+      applyEmailMonitorResponse(value);
+    } catch {
+      // Email monitor refresh is best-effort.
+    }
+  }
+
+  async function saveEmailMonitorSettings(patch: Partial<DesktopEmailMonitorSettings>): Promise<void> {
+    if (typeof window.jarvis.updateEmailMonitor !== "function" || !emailMonitor) {
+      return;
+    }
+    setMonitorBusy(true);
+    setMonitorNotice(undefined);
+    try {
+      const next = await window.jarvis.updateEmailMonitor({
+        enabled: patch.enabled ?? emailMonitor.enabled,
+        intervalMinutes: patch.intervalMinutes ?? emailMonitor.intervalMinutes,
+        maxEmailsPerCheck: patch.maxEmailsPerCheck ?? emailMonitor.maxEmailsPerCheck,
+        useAiClassification: patch.useAiClassification ?? emailMonitor.useAiClassification,
+        vipSenders: patch.vipSenders ?? emailMonitor.vipSenders,
+        importantKeywords: patch.importantKeywords ?? emailMonitor.importantKeywords
+      });
+      applyEmailMonitorResponse(next);
+      setMonitorNotice("定时巡检设置已保存。");
+    } catch (reason) {
+      const message = desktopActionMessage(reason);
+      setMonitorNotice(`保存失败：${message}`);
+      setError(message);
+    } finally {
+      setMonitorBusy(false);
+    }
+  }
+
+  async function runEmailMonitorNow(): Promise<void> {
+    if (typeof window.jarvis.runEmailMonitorNow !== "function") {
+      return;
+    }
+    setMonitorBusy(true);
+    setMonitorNotice("正在巡检已连接邮箱，请稍候…");
+    try {
+      const result = await window.jarvis.runEmailMonitorNow() as Record<string, unknown>;
+      await refreshEmailMonitor();
+      await refreshFeed(conversationRef.current?.id);
+      const summary = typeof result?.summary === "string" ? result.summary : "已完成本次邮箱巡检。";
+      setMonitorNotice(summary);
+    } catch (reason) {
+      const message = desktopActionMessage(reason);
+      setMonitorNotice(`巡检失败：${message}`);
+      setError(message);
+    } finally {
+      setMonitorBusy(false);
+    }
+  }
+
   async function connectEmailAccount(provider: "outlook" | "gmail"): Promise<void> {
     if (typeof window.jarvis.connectEmailAccount !== "function") {
       return;
@@ -1817,8 +1930,10 @@ export function App() {
 
   useEffect(() => {
     void refreshEmailAccounts();
+    void refreshEmailMonitor();
     const handleFocus = (): void => {
       void refreshEmailAccounts();
+      void refreshEmailMonitor();
     };
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
@@ -2537,6 +2652,93 @@ export function App() {
                 })}
               </div>
               {emailNotice ? <p className="email-account-note">{emailNotice}</p> : null}
+              {emailMonitor ? (
+                <div className="email-monitor-box">
+                  <div className="email-monitor-head">
+                    <strong>重要邮件定时巡检</strong>
+                    <button
+                      type="button"
+                      className="agent-chip"
+                      disabled={monitorBusy}
+                      onClick={() => void runEmailMonitorNow()}
+                    >
+                      {monitorBusy ? "巡检中…" : "立即巡检"}
+                    </button>
+                  </div>
+                  <div className="email-monitor-controls">
+                    <label className="agent-toggle">
+                      <input
+                        type="checkbox"
+                        checked={emailMonitor.enabled}
+                        disabled={monitorBusy}
+                        onChange={event => void saveEmailMonitorSettings({ enabled: event.target.checked })}
+                      />
+                      启用定时
+                    </label>
+                    <select
+                      aria-label="巡检频率"
+                      value={emailMonitor.intervalMinutes}
+                      disabled={monitorBusy || !emailMonitor.enabled}
+                      onChange={event => void saveEmailMonitorSettings({ intervalMinutes: Number(event.target.value) })}
+                    >
+                      <option value={5}>每 5 分钟</option>
+                      <option value={10}>每 10 分钟</option>
+                      <option value={15}>每 15 分钟</option>
+                      <option value={30}>每 30 分钟</option>
+                      <option value={60}>每 60 分钟</option>
+                    </select>
+                    <label className="agent-toggle">
+                      <input
+                        type="checkbox"
+                        checked={emailMonitor.useAiClassification}
+                        disabled={monitorBusy}
+                        onChange={event => void saveEmailMonitorSettings({ useAiClassification: event.target.checked })}
+                      />
+                      AI 识别
+                    </label>
+                  </div>
+                  {emailMonitor.lastSummary ? (
+                    <small className="email-monitor-status">
+                      {emailMonitor.lastCheckedAtMs
+                        ? `${new Date(emailMonitor.lastCheckedAtMs).toLocaleTimeString("zh-CN", { hour12: false })} · `
+                        : ""}
+                      {emailMonitor.lastSummary}
+                    </small>
+                  ) : null}
+                  {emailMonitor.lastError ? <small className="email-monitor-error">{emailMonitor.lastError}</small> : null}
+                  {monitorNotice ? <p className="email-account-note">{monitorNotice}</p> : null}
+                  <details className="email-monitor-rules">
+                    <summary>VIP 发件人与关键词规则</summary>
+                    <label>
+                      <span>VIP 发件人（逗号分隔，命中直接紧急提醒）</span>
+                      <input
+                        value={vipInput}
+                        onChange={event => setVipInput(event.target.value)}
+                        placeholder="如 boss@company.com, @client.com"
+                      />
+                    </label>
+                    <label>
+                      <span>重要关键词（逗号分隔）</span>
+                      <input
+                        value={keywordInput}
+                        onChange={event => setKeywordInput(event.target.value)}
+                        placeholder="如 合同, 发票, 截止, Offer"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="agent-chip"
+                      disabled={monitorBusy}
+                      onClick={() => void saveEmailMonitorSettings({
+                        vipSenders: parseRuleTextList(vipInput),
+                        importantKeywords: parseRuleTextList(keywordInput)
+                      })}
+                    >
+                      保存规则
+                    </button>
+                  </details>
+                </div>
+              ) : null}
             </section>
           ) : null}
 
@@ -2716,6 +2918,16 @@ export function App() {
                     <strong>{notification.title}</strong>
                     <p>{notification.body}</p>
                     <div className="notification-actions">
+                      {notification.type === "email.important" ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(`请帮我详细查看并整理这封重要邮件，给出处理建议：\n${notification.title}\n${notification.body}`);
+                          }}
+                        >
+                          让 Jarvis 详情整理
+                        </button>
+                      ) : null}
                       {notification.actions?.includes("acknowledge") ? (
                         <button
                           type="button"

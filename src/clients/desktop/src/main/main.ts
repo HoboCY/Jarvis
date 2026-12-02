@@ -1,5 +1,5 @@
 import { HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, session, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification as ElectronNotification, safeStorage, session, shell, systemPreferences, Tray } from "electron";
 import { randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -322,7 +322,7 @@ async function writeDesktopSmokeMarker(window: BrowserWindow): Promise<void> {
 
 async function requestBackend(
   path: string,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   body?: unknown,
   idempotencyKey?: string
 ): Promise<unknown> {
@@ -672,6 +672,34 @@ function createOverlayWindow(): BrowserWindow {
   return window;
 }
 
+function showNativeSystemNotification(projection: { title: string; body: string }): void {
+  try {
+    if (!ElectronNotification.isSupported()) {
+      return;
+    }
+
+    const native = new ElectronNotification({
+      title: projection.title,
+      body: projection.body,
+      silent: false
+    });
+    native.on("click", () => {
+      const target = ensureMainWindow();
+      if (target && !target.isDestroyed()) {
+        if (target.isMinimized()) {
+          target.restore();
+        }
+        target.show();
+        target.focus();
+      }
+      app.focus({ steal: true });
+    });
+    native.show();
+  } catch {
+    // Native OS notifications are best-effort and must never fail SignalR dispatch.
+  }
+}
+
 function showNotificationOverlay(value: unknown): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return;
@@ -686,6 +714,8 @@ function showNotificationOverlay(value: unknown): void {
   if (!projection) {
     return;
   }
+
+  showNativeSystemNotification(projection);
 
   overlayWindow ??= createOverlayWindow();
   const send = (): void => {
@@ -1124,6 +1154,32 @@ if (!app.requestSingleInstanceLock()) {
       }
       return requestBackend(`/api/v1/email/accounts/${encodeURIComponent(provider)}`, "DELETE");
     });
+    handleDesktopIpc("backend:getEmailMonitor", () =>
+      requestBackend("/api/v1/email/monitor", "GET"));
+    handleDesktopIpc("backend:updateEmailMonitor", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      if (typeof input.enabled !== "boolean"
+        || typeof input.intervalMinutes !== "number"
+        || !Number.isSafeInteger(input.intervalMinutes)
+        || typeof input.maxEmailsPerCheck !== "number"
+        || !Number.isSafeInteger(input.maxEmailsPerCheck)
+        || typeof input.useAiClassification !== "boolean") {
+        throw desktopActionFailure("terminal", "invalid_input");
+      }
+      return requestBackend(
+        "/api/v1/email/monitor",
+        "PUT",
+        {
+          enabled: input.enabled,
+          intervalMinutes: input.intervalMinutes,
+          maxEmailsPerCheck: input.maxEmailsPerCheck,
+          useAiClassification: input.useAiClassification,
+          vipSenders: optionalStringArray(input.vipSenders, "vipSenders", 50),
+          importantKeywords: optionalStringArray(input.importantKeywords, "importantKeywords", 50)
+        });
+    });
+    handleDesktopIpc("backend:runEmailMonitorNow", () =>
+      requestBackend("/api/v1/email/monitor/run-now", "POST", {}, randomUUID()));
     handleDesktopIpc("backend:createRealtimeClientSecret", (_event, value: unknown) => {
       if (isQuitting) {
         throw desktopActionFailure("terminal", "cancelled");

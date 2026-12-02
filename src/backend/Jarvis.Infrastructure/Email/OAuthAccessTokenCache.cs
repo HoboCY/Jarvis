@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace Jarvis.Infrastructure.Email;
 
@@ -7,9 +8,10 @@ namespace Jarvis.Infrastructure.Email;
 /// Process-local in-memory OAuth2 access-token cache. Refresh tokens and access tokens
 /// stay strictly in memory and are never logged or written to disk.
 /// </summary>
-public sealed class OAuthAccessTokenCache(
+public sealed partial class OAuthAccessTokenCache(
     IHttpClientFactory httpClientFactory,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<OAuthAccessTokenCache>? logger = null)
 {
     public const string HttpClientName = "jarvis.email.oauth";
 
@@ -70,6 +72,11 @@ public sealed class OAuthAccessTokenCache(
             using var response = await client.PostAsync(tokenEndpoint, content, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
+                if (logger?.IsEnabled(LogLevel.Warning) == true)
+                {
+                    LogTokenRefreshFailed(logger, (int)response.StatusCode, tokenEndpoint.Host);
+                }
+
                 throw new InvalidOperationException($"OAuth token refresh failed with HTTP {(int)response.StatusCode}.");
             }
 
@@ -98,4 +105,7 @@ public sealed class OAuthAccessTokenCache(
             gate.Release();
         }
     }
+
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "OAuth token refresh failed with HTTP {StatusCode} from {Host}.")]
+    private static partial void LogTokenRefreshFailed(ILogger logger, int statusCode, string host);
 }

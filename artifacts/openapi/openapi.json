@@ -3794,6 +3794,141 @@
           }
         ]
       }
+    },
+    "/api/v1/email/monitor": {
+      "get": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Gets scheduled important-email monitor preferences and last scan summary.",
+        "operationId": "GetEmailMonitorStatus",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailMonitorSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Updates scheduled important-email monitor preferences and VIP/keyword rules.",
+        "operationId": "UpdateEmailMonitorSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEmailMonitorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailMonitorSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/email/monitor/run-now": {
+      "post": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Immediately scans connected mailboxes for new important emails and creates notifications.",
+        "operationId": "RunEmailMonitorNow",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunEmailMonitorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -5210,6 +5345,86 @@
           }
         }
       },
+      "EmailMonitorSettingsResponse": {
+        "required": [
+          "enabled",
+          "intervalMinutes",
+          "maxEmailsPerCheck",
+          "useAiClassification",
+          "vipSenders",
+          "importantKeywords",
+          "lastCheckedAtMs",
+          "lastSummary",
+          "lastError",
+          "connectedAccountCount"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "intervalMinutes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxEmailsPerCheck": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "useAiClassification": {
+            "type": "boolean"
+          },
+          "vipSenders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "importantKeywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lastCheckedAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "lastSummary": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "connectedAccountCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "EmailProviderValue": {
         "enum": [
           "outlook",
@@ -5228,6 +5443,52 @@
           },
           "healthy": {
             "type": "boolean"
+          }
+        }
+      },
+      "ImportantEmailAlertItem": {
+        "required": [
+          "provider",
+          "messageId",
+          "subject",
+          "from",
+          "receivedAtUtc",
+          "importanceLevel",
+          "reason",
+          "notificationId"
+        ],
+        "type": "object",
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/EmailProviderValue"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "receivedAtUtc": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "importanceLevel": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "notificationId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -6125,6 +6386,85 @@
           "failed"
         ]
       },
+      "RunEmailMonitorResponse": {
+        "required": [
+          "checkedAccounts",
+          "scannedCount",
+          "unseenCount",
+          "importantCount",
+          "notificationsCreated",
+          "checkedAtMs",
+          "summary",
+          "warnings",
+          "alerts"
+        ],
+        "type": "object",
+        "properties": {
+          "checkedAccounts": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "scannedCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "unseenCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "importantCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "notificationsCreated": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "checkedAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportantEmailAlertItem"
+            }
+          }
+        }
+      },
       "StartEmailOAuthResponse": {
         "required": [
           "provider",
@@ -6919,6 +7259,57 @@
           },
           "accepted": {
             "type": "boolean"
+          }
+        }
+      },
+      "UpdateEmailMonitorRequest": {
+        "required": [
+          "enabled",
+          "intervalMinutes",
+          "maxEmailsPerCheck",
+          "useAiClassification"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "intervalMinutes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxEmailsPerCheck": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "useAiClassification": {
+            "type": "boolean"
+          },
+          "vipSenders": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "importantKeywords": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

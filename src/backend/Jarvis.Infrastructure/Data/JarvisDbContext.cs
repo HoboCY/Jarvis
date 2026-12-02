@@ -52,6 +52,10 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
 
     public DbSet<EmailConnection> EmailConnections => Set<EmailConnection>();
 
+    public DbSet<EmailMonitorSetting> EmailMonitorSettings => Set<EmailMonitorSetting>();
+
+    public DbSet<EmailMonitorSeenMessage> EmailMonitorSeenMessages => Set<EmailMonitorSeenMessage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<User>(entity =>
@@ -414,6 +418,37 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
                 .HasForeignKey(connection => connection.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
             ConfigureVersion(entity.Property(connection => connection.Version));
+        });
+
+        modelBuilder.Entity<EmailMonitorSetting>(entity =>
+        {
+            entity.ToTable("EmailMonitorSettings");
+            entity.HasKey(setting => setting.UserId);
+            entity.Property(setting => setting.VipSendersJson).HasMaxLength(20_000).IsRequired();
+            entity.Property(setting => setting.ImportantKeywordsJson).HasMaxLength(20_000).IsRequired();
+            entity.Property(setting => setting.LastSummary).HasMaxLength(500);
+            entity.Property(setting => setting.LastError).HasMaxLength(500);
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(setting => setting.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(setting => setting.Version));
+        });
+
+        modelBuilder.Entity<EmailMonitorSeenMessage>(entity =>
+        {
+            entity.ToTable("EmailMonitorSeenMessages");
+            entity.HasKey(seen => seen.Id);
+            entity.Property(seen => seen.Provider).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(seen => seen.ExternalMessageId).HasMaxLength(256).IsRequired();
+            entity.Property(seen => seen.ImportanceLevel).HasMaxLength(32).IsRequired();
+            entity.Property(seen => seen.Reason).HasMaxLength(500);
+            entity.HasIndex(seen => new { seen.UserId, seen.Provider, seen.ExternalMessageId }).IsUnique();
+            entity.HasIndex(seen => new { seen.UserId, seen.FirstSeenAtMs });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(seen => seen.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 

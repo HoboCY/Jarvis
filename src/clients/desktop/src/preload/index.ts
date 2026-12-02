@@ -56,6 +56,18 @@ const jarvisApi = {
     invoke("backend:connectEmailAccount", { provider }),
   disconnectEmailAccount: (provider: "outlook" | "gmail"): Promise<unknown> =>
     invoke("backend:disconnectEmailAccount", { provider }),
+  getEmailMonitor: (): Promise<unknown> =>
+    invoke("backend:getEmailMonitor"),
+  updateEmailMonitor: (input: {
+    enabled: boolean;
+    intervalMinutes: number;
+    maxEmailsPerCheck: number;
+    useAiClassification: boolean;
+    vipSenders: string[];
+    importantKeywords: string[];
+  }): Promise<unknown> => invoke("backend:updateEmailMonitor", input),
+  runEmailMonitorNow: (): Promise<unknown> =>
+    invoke("backend:runEmailMonitorNow"),
   createRealtimeClientSecret: (input: {
     conversationId: string;
     deviceId: string;

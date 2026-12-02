@@ -185,16 +185,103 @@ public sealed class EmailConnectorTests
         Assert.False(rejected.Accepted);
     }
 
+    [Fact]
+    public async Task EmailClientsTrimWhitespaceInOAuthRefreshCredentials()
+    {
+        var tokenPayloads = new List<Dictionary<string, string>>();
+        var handler = new StubHttpHandler(async (request, cancellationToken) =>
+        {
+            var uri = request.RequestUri!.AbsoluteUri;
+            if (uri.Contains("oauth2.googleapis.com/token", StringComparison.Ordinal)
+                || uri.Contains("/oauth2/v2.0/token", StringComparison.Ordinal))
+            {
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                var parsed = body
+                    .Split('&', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(pair => pair.Split('=', 2))
+                    .ToDictionary(
+                        parts => Uri.UnescapeDataString(parts[0]),
+                        parts => parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty,
+                        StringComparer.Ordinal);
+                tokenPayloads.Add(parsed);
+                return JsonResponse("""{"access_token":"trimmed-access-token","expires_in":3600}""");
+            }
+
+            if (uri.Contains("gmail.googleapis.com", StringComparison.Ordinal))
+            {
+                return JsonResponse("""{"messages":[]}""");
+            }
+
+            return JsonResponse("""{"value":[]}""");
+        });
+
+        var options = Options.Create(new EmailOptions
+        {
+            Gmail = new GmailEmailOptions
+            {
+                Enabled = true,
+                ClientId = " gmail-client-id \n",
+                ClientSecret = " gmail-client-secret ",
+                RefreshToken = " gmail-refresh-token\t",
+                TokenEndpoint = " https://oauth2.googleapis.com/token ",
+                ApiBaseUrl = " https://gmail.googleapis.com/gmail/v1/ "
+            },
+            Outlook = new OutlookEmailOptions
+            {
+                Enabled = true,
+                ClientId = " outlook-client-id ",
+                ClientSecret = " outlook-client-secret ",
+                RefreshToken = "\toutlook-refresh-token ",
+                TokenEndpointBaseUrl = " https://login.microsoftonline.com/ ",
+                GraphBaseUrl = " https://graph.microsoft.com/v1.0/ "
+            }
+        });
+
+        var httpFactory = new SingleHandlerHttpClientFactory(handler);
+        var tokenCache = new OAuthAccessTokenCache(httpFactory, TimeProvider.System);
+        var connectionStore = new EmptyEmailConnectionStore();
+        var protector = new PassThroughTokenProtector();
+        var gmailClient = new GmailApiEmailClient(httpFactory, tokenCache, connectionStore, protector, options);
+        var outlookClient = new OutlookGraphEmailClient(httpFactory, tokenCache, connectionStore, protector, options);
+        var service = new EmailToolService([gmailClient, outlookClient]);
+
+        var list = await service.ListEmailsAsync(Guid.CreateVersion7(), new EmailSearchQuery(), CancellationToken.None);
+        Assert.Empty(list.Warnings);
+        Assert.Equal(2, tokenPayloads.Count);
+
+        var gmailPayload = tokenPayloads[0];
+        Assert.Equal("gmail-client-id", gmailPayload["client_id"]);
+        Assert.Equal("gmail-client-secret", gmailPayload["client_secret"]);
+        Assert.Equal("gmail-refresh-token", gmailPayload["refresh_token"]);
+
+        var outlookPayload = tokenPayloads[1];
+        Assert.Equal("outlook-client-id", outlookPayload["client_id"]);
+        Assert.Equal("outlook-client-secret", outlookPayload["client_secret"]);
+        Assert.Equal("outlook-refresh-token", outlookPayload["refresh_token"]);
+    }
+
     private static HttpResponseMessage JsonResponse(string json) =>
         new(HttpStatusCode.OK)
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
 
-    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    private sealed class StubHttpHandler : HttpMessageHandler
     {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder;
+
+        public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
+        {
+            this.responder = (request, _) => Task.FromResult(responder(request));
+        }
+
+        public StubHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            this.responder = responder;
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(responder(request));
+            responder(request, cancellationToken);
     }
 
     private sealed class SingleHandlerHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
