@@ -1,5 +1,5 @@
 import { HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, session, shell, systemPreferences, Tray } from "electron";
 import { randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -322,7 +322,7 @@ async function writeDesktopSmokeMarker(window: BrowserWindow): Promise<void> {
 
 async function requestBackend(
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   body?: unknown,
   idempotencyKey?: string
 ): Promise<unknown> {
@@ -639,6 +639,19 @@ function createMainWindow(rendererEntryUrl: string): BrowserWindow {
     return { action: "deny" };
   });
 
+  let initialLoadRetries = 0;
+  window.webContents.on("did-fail-load", (_event, _errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
+    if (!isMainFrame || window.isDestroyed() || isQuitting || initialLoadRetries >= 3) {
+      return;
+    }
+    initialLoadRetries += 1;
+    setTimeout(() => {
+      if (!window.isDestroyed() && !isQuitting) {
+        void window.loadURL(rendererEntryUrl);
+      }
+    }, 400);
+  });
+
   void window.loadURL(rendererEntryUrl);
   return window;
 }
@@ -805,7 +818,8 @@ function startSignalR(window: BrowserWindow): HubConnection | undefined {
     "approval.required",
     "approval.resolved",
     "conversation.summaryUpdated",
-    "realtime.sessionInvalidated"
+    "realtime.sessionInvalidated",
+    "email.connectionUpdated"
   ]) {
     connection.on(eventType, envelope => {
       if (!isSignalREnvelope(envelope)) {
@@ -813,6 +827,14 @@ function startSignalR(window: BrowserWindow): HubConnection | undefined {
       }
       if (eventType === "notification.created") {
         showNotificationOverlay(envelope.payload);
+      }
+      if (eventType === "email.connectionUpdated" && !window.isDestroyed()) {
+        if (window.isMinimized()) {
+          window.restore();
+        }
+        window.show();
+        window.focus();
+        app.focus({ steal: true });
       }
       if (!window.isDestroyed()) {
         window.webContents.send("backend:event", envelope);
@@ -999,6 +1021,14 @@ if (!app.requestSingleInstanceLock()) {
         { title: typeof input.title === "string" ? input.title.slice(0, 500) : null },
         requiredString(input.idempotencyKey, "idempotencyKey"));
     });
+    handleDesktopIpc("backend:listConversations", (_event, value: unknown) => {
+      const input = value === undefined || value === null ? {} : requiredBody(value);
+      const rawLimit = input.limit;
+      const limit = typeof rawLimit === "number" && Number.isSafeInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 50
+        ? rawLimit
+        : 20;
+      return requestBackend(`/api/v1/conversations?limit=${limit}`, "GET");
+    });
     handleDesktopIpc("backend:getConversation", (_event, value: unknown) => {
       const input = requiredBody(value);
       return requestBackend(
@@ -1019,6 +1049,80 @@ if (!app.requestSingleInstanceLock()) {
             : null
         },
         requiredString(input.idempotencyKey, "idempotencyKey"));
+    });
+    handleDesktopIpc("backend:sendTextTurn", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const conversationId = requiredUuid(input.conversationId, "conversationId");
+      const preferredDeviceId = input.preferredDeviceId === undefined || input.preferredDeviceId === null || input.preferredDeviceId === ""
+        ? null
+        : requiredUuid(input.preferredDeviceId, "preferredDeviceId");
+      const allowedRoots = input.allowedRoots === undefined || input.allowedRoots === null
+        ? []
+        : Array.isArray(input.allowedRoots) && input.allowedRoots.length <= 20
+          ? input.allowedRoots.map(item => requiredString(item, "allowedRoots", 4_000))
+          : (() => { throw desktopActionFailure("terminal", "invalid_input"); })();
+      return requestBackend(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns/text`,
+        "POST",
+        {
+          clientRequestId: requiredString(input.clientRequestId, "clientRequestId"),
+          text: requiredString(input.text, "text", 100_000),
+          preferredDeviceId,
+          allowedRoots,
+          allowWriteFiles: input.allowWriteFiles === true,
+          allowRunCommands: input.allowRunCommands === true,
+          allowNetwork: input.allowNetwork === true
+        },
+        requiredString(input.idempotencyKey, "idempotencyKey"));
+    });
+    handleDesktopIpc("desktop:selectWorkspaceDirectory", async () => {
+      if (isQuitting) {
+        return { canceled: true };
+      }
+      const options: Electron.OpenDialogOptions = {
+        title: "选择 Jarvis 授权工作目录",
+        properties: ["openDirectory"]
+      };
+      const result = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) {
+        return { canceled: true };
+      }
+      return { canceled: false, path: result.filePaths[0] };
+    });
+    handleDesktopIpc("backend:listEmailAccounts", () =>
+      requestBackend("/api/v1/email/accounts", "GET"));
+    handleDesktopIpc("backend:connectEmailAccount", async (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const provider = requiredString(input.provider, "provider", 32).toLowerCase();
+      if (provider !== "outlook" && provider !== "gmail") {
+        throw desktopActionFailure("terminal", "invalid_input");
+      }
+      const started = await requestBackend(
+        `/api/v1/email/oauth/${encodeURIComponent(provider)}/start`,
+        "POST",
+        undefined,
+        randomUUID());
+      const payload = record(started);
+      const authorizationUrl = requiredString(payload.authorizationUrl, "authorizationUrl", 4_000);
+      if (!isAllowedExternalUrl(authorizationUrl)) {
+        throw desktopActionFailure("terminal", "invalid_input");
+      }
+      await shell.openExternal(authorizationUrl);
+      return {
+        opened: true,
+        provider,
+        expiresAtMs: typeof payload.expiresAtMs === "number" ? payload.expiresAtMs : undefined
+      };
+    });
+    handleDesktopIpc("backend:disconnectEmailAccount", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const provider = requiredString(input.provider, "provider", 32).toLowerCase();
+      if (provider !== "outlook" && provider !== "gmail") {
+        throw desktopActionFailure("terminal", "invalid_input");
+      }
+      return requestBackend(`/api/v1/email/accounts/${encodeURIComponent(provider)}`, "DELETE");
     });
     handleDesktopIpc("backend:createRealtimeClientSecret", (_event, value: unknown) => {
       if (isQuitting) {

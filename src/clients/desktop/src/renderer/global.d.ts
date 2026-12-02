@@ -22,6 +22,7 @@ interface Window {
       idempotencyKey: string;
     }) => Promise<unknown>;
     createConversation: (input: { title?: string | null; idempotencyKey: string }) => Promise<unknown>;
+    listConversations?: (limit?: number) => Promise<unknown>;
     getConversation: (conversationId: string) => Promise<unknown>;
     getConversationSelection: () => Promise<unknown>;
     setConversationSelection: (conversationId: string) => Promise<unknown>;
@@ -33,6 +34,21 @@ interface Window {
       realtimeSessionId?: string;
       idempotencyKey: string;
     }) => Promise<unknown>;
+    sendTextTurn?: (input: {
+      conversationId: string;
+      clientRequestId: string;
+      text: string;
+      preferredDeviceId?: string | null;
+      allowedRoots?: string[];
+      allowWriteFiles?: boolean;
+      allowRunCommands?: boolean;
+      allowNetwork?: boolean;
+      idempotencyKey: string;
+    }) => Promise<unknown>;
+    selectWorkspaceDirectory?: () => Promise<{ canceled: boolean; path?: string }>;
+    listEmailAccounts?: () => Promise<unknown>;
+    connectEmailAccount?: (provider: "outlook" | "gmail") => Promise<{ opened: boolean; provider: string; expiresAtMs?: number }>;
+    disconnectEmailAccount?: (provider: "outlook" | "gmail") => Promise<unknown>;
     createRealtimeClientSecret: (input: {
       conversationId: string;
       deviceId: string;

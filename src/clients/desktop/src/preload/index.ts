@@ -22,6 +22,8 @@ const jarvisApi = {
   }): Promise<unknown> => invoke("backend:createMobilePairing", input),
   createConversation: (input: { title?: string | null; idempotencyKey: string }): Promise<unknown> =>
     invoke("backend:createConversation", input),
+  listConversations: (limit = 20): Promise<unknown> =>
+    invoke("backend:listConversations", { limit }),
   getConversation: (conversationId: string): Promise<unknown> =>
     invoke("backend:getConversation", { conversationId }),
   getConversationSelection: (): Promise<unknown> => invoke("conversationSelection:get"),
@@ -35,6 +37,25 @@ const jarvisApi = {
     realtimeSessionId?: string;
     idempotencyKey: string;
   }): Promise<unknown> => invoke("backend:addTypedMessage", input),
+  sendTextTurn: (input: {
+    conversationId: string;
+    clientRequestId: string;
+    text: string;
+    preferredDeviceId?: string | null;
+    allowedRoots?: string[];
+    allowWriteFiles?: boolean;
+    allowRunCommands?: boolean;
+    allowNetwork?: boolean;
+    idempotencyKey: string;
+  }): Promise<unknown> => invoke("backend:sendTextTurn", input),
+  selectWorkspaceDirectory: (): Promise<{ canceled: boolean; path?: string }> =>
+    invoke("desktop:selectWorkspaceDirectory"),
+  listEmailAccounts: (): Promise<unknown> =>
+    invoke("backend:listEmailAccounts"),
+  connectEmailAccount: (provider: "outlook" | "gmail"): Promise<{ opened: boolean; provider: string; expiresAtMs?: number }> =>
+    invoke("backend:connectEmailAccount", { provider }),
+  disconnectEmailAccount: (provider: "outlook" | "gmail"): Promise<unknown> =>
+    invoke("backend:disconnectEmailAccount", { provider }),
   createRealtimeClientSecret: (input: {
     conversationId: string;
     deviceId: string;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AppState, Button, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState, Button, Linking, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { RealtimeSession, type RealtimeClientMessage } from "@openai/agents-realtime";
 import { createRealtimeAgent } from "@jarvis/realtime-agent";
 import { MobileApiError, MobileApiSession } from "./src/session/MobileApiSession";
@@ -43,6 +43,15 @@ type MobileServices = {
 };
 
 type MobileSafeDevice = { deviceId: string; name?: string; status: string; platform?: string };
+
+type MobileEmailAccount = {
+  provider: "outlook" | "gmail";
+  connected: boolean;
+  oAuthReady?: boolean;
+  oauthReady?: boolean;
+  displayAddress: string | null;
+  detail: string | null;
+};
 
 function createServices(): MobileServices {
   const session = new MobileApiSession({
@@ -211,6 +220,9 @@ export default function App(): React.JSX.Element {
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [audioRoute, setAudioRoute] = useState<AudioRoute>(services.audio.outputRoute);
   const [audioPolicy, setAudioPolicy] = useState<"system" | "speaker">(services.audio.requestedOutputPolicy);
+  const [emailAccounts, setEmailAccounts] = useState<MobileEmailAccount[]>([]);
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [lastAgentReply, setLastAgentReply] = useState<string>();
   const [, setFeedRevision] = useState(0);
 
   function syncFeedState(): void {
@@ -228,6 +240,49 @@ export default function App(): React.JSX.Element {
       ? current
       : available[0]?.deviceId);
     return available;
+  }
+
+  async function refreshEmailAccounts(): Promise<void> {
+    try {
+      const response = await services.session.getJson<{ accounts: MobileEmailAccount[] }>("/api/v1/email/accounts");
+      if (Array.isArray(response.accounts)) {
+        setEmailAccounts(response.accounts);
+      }
+    } catch {
+      // Unpaired or unreachable backend; keep current state cleanly.
+    }
+  }
+
+  async function connectEmailAccount(provider: "outlook" | "gmail"): Promise<void> {
+    setEmailBusy(true);
+    try {
+      const started = await services.session.postJson<{ authorizationUrl: string }>(
+        `/api/v1/email/oauth/${encodeURIComponent(provider)}/start`,
+        {},
+        createMobileIdempotencyKey(`mobile-email-oauth-${provider}`));
+      if (!started.authorizationUrl || !started.authorizationUrl.startsWith("https://")) {
+        throw new Error("后端返回的邮箱授权地址无效。");
+      }
+      await Linking.openURL(started.authorizationUrl);
+      setStatus(`已在浏览器打开 ${provider === "outlook" ? "Outlook" : "Gmail"} 授权页，完成后切回 Jarvis 即可自动刷新。`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "邮箱授权启动失败");
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function disconnectEmailAccount(provider: "outlook" | "gmail"): Promise<void> {
+    setEmailBusy(true);
+    try {
+      await services.session.deleteJson(`/api/v1/email/accounts/${encodeURIComponent(provider)}`);
+      await refreshEmailAccounts();
+      setStatus(`已断开 ${provider === "outlook" ? "Outlook" : "Gmail"} 邮箱连接。`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "断开邮箱失败");
+    } finally {
+      setEmailBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -254,6 +309,7 @@ export default function App(): React.JSX.Element {
         const devices = await services.session.getJson<{ items: MobileSafeDevice[] }>("/api/v1/devices?deviceType=mobile");
         setMobileDeviceId(devices.items.find(device => device.status !== "disabled")?.deviceId);
         await loadDesktopDevices();
+        await refreshEmailAccounts();
       } catch {
         // A fresh install has no mobile session yet; pairing will establish it.
       }
@@ -276,7 +332,9 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     const subscription = AppState.addEventListener("change", state => {
       services.voice.setForeground(state === "active");
-      if (state !== "active") {
+      if (state === "active") {
+        void refreshEmailAccounts();
+      } else {
         void services.stopVoice().catch(() => undefined);
         setVoiceActive(false);
         setVoiceMuted(false);
@@ -324,6 +382,7 @@ export default function App(): React.JSX.Element {
       await services.lifecycle.recoverForeground();
       setStatus("已配对");
       await loadDesktopDevices();
+      await refreshEmailAccounts();
       syncFeedState();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "配对失败");
@@ -411,12 +470,45 @@ export default function App(): React.JSX.Element {
   }
 
   async function send(): Promise<void> {
-    if (!conversationId) {
-      const conversation = await services.conversation.open();
-      setConversationId(conversation.id);
+    const text = draft.trim();
+    if (!text) {
+      return;
     }
-    await services.conversation.sendTyped(draft);
-    setDraft("");
+    let currentConversationId = conversationId;
+    if (!currentConversationId) {
+      const conversation = await services.conversation.open();
+      currentConversationId = conversation.id;
+      setConversationId(currentConversationId);
+    }
+    if (voiceActive) {
+      await services.conversation.sendTyped(text);
+      setDraft("");
+      return;
+    }
+
+    setStatus("Jarvis 思考中…");
+    try {
+      const turnKey = createMobileIdempotencyKey("mobile-text-turn");
+      const result = await services.session.postJson<{ assistantText?: string }>(
+        `/api/v1/conversations/${encodeURIComponent(currentConversationId)}/turns/text`,
+        {
+          clientRequestId: turnKey,
+          text,
+          preferredDeviceId: preferredDeviceId ?? null,
+          allowedRoots: [],
+          allowWriteFiles: false,
+          allowRunCommands: false,
+          allowNetwork: false
+        },
+        turnKey);
+      setDraft("");
+      setLastAgentReply(result.assistantText);
+      await services.feed.refresh();
+      syncFeedState();
+      setStatus("纯文本 Agent 已回复");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "发送失败");
+    }
   }
 
   async function startVoice(): Promise<void> {
@@ -549,7 +641,34 @@ export default function App(): React.JSX.Element {
             />
           </View>
         ))}
-        <TextInput value={draft} onChangeText={setDraft} placeholder="输入消息" style={styles.messageInput} multiline />
+        <Text>邮箱接入（Outlook / Gmail）</Text>
+        {emailAccounts.length > 0 ? emailAccounts.map(account => {
+          const label = account.provider === "outlook" ? "Outlook" : "Gmail";
+          return (
+            <View key={account.provider} style={styles.taskRow}>
+              <Text style={styles.feedText}>
+                {label} · {account.connected
+                  ? `已接入 ${account.displayAddress ?? label}`
+                  : (account.oAuthReady ?? account.oauthReady)
+                    ? "未接入"
+                    : "待后端配置应用 ClientId"}
+              </Text>
+              {account.connected ? (
+                <Button title="断开" onPress={() => void disconnectEmailAccount(account.provider)} disabled={emailBusy} />
+              ) : (
+                <Button title={`连接 ${label}`} onPress={() => void connectEmailAccount(account.provider)} disabled={emailBusy} />
+              )}
+            </View>
+          );
+        }) : (
+          <View style={styles.row}>
+            <Button title="连接 Outlook" onPress={() => void connectEmailAccount("outlook")} disabled={emailBusy} />
+            <Button title="连接 Gmail" onPress={() => void connectEmailAccount("gmail")} disabled={emailBusy} />
+            <Button title="刷新状态" onPress={() => void refreshEmailAccounts()} disabled={emailBusy} />
+          </View>
+        )}
+        <TextInput value={draft} onChangeText={setDraft} placeholder="直接输入任务或消息（如：帮我整理未读邮件）" style={styles.messageInput} multiline />
+        {lastAgentReply ? <Text style={styles.hint}>Jarvis：{lastAgentReply}</Text> : null}
         <View style={styles.row}>
           <Button title="发送文字" onPress={() => void send()} />
           <Button title="开始语音" onPress={() => void startVoice()} />

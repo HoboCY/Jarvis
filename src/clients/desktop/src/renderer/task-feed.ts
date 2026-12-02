@@ -29,6 +29,9 @@ export type DesktopTerminalTaskStatus = "succeeded" | "failed" | "cancelled";
 export type DesktopTerminalTaskState = Readonly<{
   taskId: string;
   status: DesktopTerminalTaskStatus;
+  goal?: string;
+  resultSummary?: string;
+  errorMessage?: string;
 }>;
 
 export type DesktopArtifactRestoreStatus = "complete" | "partial" | "unavailable";
@@ -294,9 +297,19 @@ function terminalTaskState(task: DesktopTask): DesktopTerminalTaskState | undefi
   if (!isTerminalTaskStatus(task.status)) {
     return undefined;
   }
+  const goal = typeof task.goal === "string" && task.goal.trim().length > 0 ? task.goal.trim() : undefined;
+  const resultSummary = typeof task.resultSummary === "string" && task.resultSummary.trim().length > 0
+    ? task.resultSummary.trim()
+    : undefined;
+  const errorMessage = typeof task.errorMessage === "string" && task.errorMessage.trim().length > 0
+    ? task.errorMessage.trim()
+    : undefined;
   return {
     taskId: task.id,
-    status: task.status
+    status: task.status,
+    ...(goal === undefined ? {} : { goal }),
+    ...(resultSummary === undefined ? {} : { resultSummary }),
+    ...(errorMessage === undefined ? {} : { errorMessage })
   };
 }
 
