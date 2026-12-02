@@ -2363,8 +2363,9 @@ Codex 首次执行本规范时，先提交：
 - ADR-006：Codex App Server 作为受控后台执行器；
 - ADR-007：SQLite V1 / PostgreSQL 正式多设备；
 - ADR-008：Outbox + SignalR 应用内通知；
-- ADR-009：不使用泛型 Repository 和重量 Agent Framework；
-- ADR-010：Control Plane 与 Device Node 逻辑分离。
+- ADR-009：不使用泛型 Repository 和重量 Agent Framework（部分由 ADR-011 演进）；
+- ADR-010：Control Plane 与 Device Node 逻辑分离；
+- ADR-011：后端采用 Microsoft Agent Framework + Harness 与 Tool Plugin 架构。
 
 ---
 
@@ -2402,7 +2403,7 @@ Codex 首次执行本规范时，先提交：
 - Task workflow/DAG；
 - 云端常驻控制平面；
 - Tauri 桌面壳评估；
-- Microsoft Agent Framework 稳定后的 Adapter；
+- Microsoft Agent Framework 稳定后的 Adapter（已按 [ADR-011](./adr/ADR-011-maf-agent-harness-and-tool-plugins.md) 在 `Jarvis.Infrastructure` 落地）；
 - 语音确认低风险操作；
 - 系统级通知与后台移动连接。
 
@@ -2485,3 +2486,23 @@ C# Device Node + Codex
 1. **语音与文字共享同一个逻辑 Conversation。**
 2. **长任务立即委派后台，不能阻塞实时交流。**
 3. **数据库中的 Conversation、Task、Approval 和 Notification 才是事实来源。**
+
+---
+
+# 31. 架构演进实现记录（Phase 10：Text-First MAF Agent 与 Outlook / Gmail 邮件整理）
+
+自 Phase 10 起，在保持上述三条底线与 Clean Architecture 依赖方向不变的前提下，按 [ADR-011](./adr/ADR-011-maf-agent-harness-and-tool-plugins.md) 落地了不依赖语音即可完成真实任务的后端 Agent 能力：
+
+1. **后端 Agent 主脑（MAF + Harness）**：
+   - `Jarvis.Application` 新增 `TextAgentService`（端口 `ITextAgentRuntime`、`ITextAgentStore`），支持幂等键、上下文拼装、`/task` 直派与语音解耦的纯文本轮次；
+   - `Jarvis.Infrastructure` 新增 `JarvisAgentHarness`（基于 `Microsoft.Agents.AI.ChatClientAgent` + `AIAgentBuilder.Use(...)` 中间件，强制每轮最多 8 次工具调用、超时收敛、结构化日志）与 `IAgentToolPlugin` 插件机制，首批注册 `TaskToolsPlugin`、`MemoryToolsPlugin`、`EmailTriageToolPlugin`。
+2. **数据表与 API 增量**：
+   - 新增 `EmailConnections` 表（`AddEmailConnections` 迁移，`(UserId, Provider)` 唯一索引，Refresh Token 经 ASP.NET Core Data Protection 加密持久化）；
+   - 新增会话端点：`GET /api/v1/conversations`、`POST /api/v1/conversations/{conversationId}/turns/text`；
+   - 新增邮箱接入端点：`GET /api/v1/email/accounts`、`POST /api/v1/email/oauth/{provider}/start`、`GET /api/v1/email/oauth/{provider}/callback`（匿名、校验一次性 PKCE state 与邮件读取 Scope）、`DELETE /api/v1/email/accounts/{provider}`；
+   - `ClientHub` 新增 `email.connectionUpdated` 实时推送事件，授权完成后桌面端自动切回前台并刷新邮箱状态。
+3. **客户端体验对齐**：
+   - Desktop 与 Mobile 均默认支持脱离 Realtime 语音直接发文本并调用后端 MAF Agent，提供自助式 **「邮箱接入（Outlook / Gmail）」** 入口；
+   - Desktop 新增乐观用户消息与「思考中」占位气泡、零依赖防 XSS 的纯 React Markdown 渲染（`MarkdownMessage`）、工作目录选择与权限勾选、历史会话切换与主窗口 `did-fail-load` 恢复保护。
+
+详见 [phase-10-text-first-agent-and-email-triage-report.md](./phases/phase-10-text-first-agent-and-email-triage-report.md)。

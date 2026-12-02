@@ -80,10 +80,24 @@ iOS auto-route limitation), the UI intentionally shows `unknown` rather than
 claiming the policy was applied. AppState transitions close the microphone,
 Realtime transport and SignalR connection when leaving the foreground.
 
-Typed messages and voice events use the same persisted `conversationId`. A
-typed message is accepted by the backend before the active voice response is
-interrupted and a text-only response is requested. Realtime connected/ended
-markers and normalized text/transcript events are persisted; audio is not.
+Typed messages and voice events use the same persisted `conversationId`.
+Text-first turns can be sent directly through `POST /api/v1/conversations/{conversationId}/turns/text`
+without connecting Realtime voice first (handled by the backend Microsoft Agent Framework Harness
+with task, memory, and email triage tools). When an active voice session is running, a typed
+message is accepted by the backend before the active voice response is interrupted and a text-only
+response is requested. Realtime connected/ended markers and normalized text/transcript events are
+persisted; audio is not.
+
+## Self-service mailbox onboarding (Outlook / Gmail)
+
+Mobile exposes an **邮箱接入（Outlook / Gmail）** section backed by the Control Plane OAuth2 PKCE
+endpoints (`GET /api/v1/email/accounts`, `POST /api/v1/email/oauth/{provider}/start`, and
+`DELETE /api/v1/email/accounts/{provider}`). Tapping **连接 Outlook** or **连接 Gmail** opens the
+system browser via `Linking.openURL`; the Control Plane validates the one-time PKCE state and
+required mail-read scope (`Mail.Read` / `gmail.readonly`), encrypts the refresh token at rest via
+ASP.NET Core Data Protection, and offers a `jarvis://email-connected` return link while Mobile
+automatically refreshes mailbox connection status on returning to the foreground. No mailbox
+secrets or OAuth client secrets are ever shipped to or persisted on Mobile.
 
 SignalR is a foreground hint only. On initial foreground and reconnect, Mobile
 pulls unread notifications, all non-terminal tasks and pending approvals over
