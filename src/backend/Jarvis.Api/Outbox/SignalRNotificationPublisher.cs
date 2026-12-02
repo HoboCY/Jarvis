@@ -16,6 +16,7 @@ public sealed class SignalRNotificationPublisher(
     {
         "conversation.created",
         "message.typed.created",
+        "message.assistant.created",
         "notification.created",
         "notification.updated",
         "task.updated",

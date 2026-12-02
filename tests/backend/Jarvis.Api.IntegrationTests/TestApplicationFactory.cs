@@ -1,3 +1,4 @@
+using Jarvis.Application.Email;
 using Jarvis.Application.Outbox;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -9,6 +10,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Jarvis.Application.Realtime;
 using Jarvis.Application.Tasks;
 using Jarvis.Application.Responses;
+using Jarvis.Infrastructure.Agent;
 
 namespace Jarvis.Api.IntegrationTests;
 
@@ -22,6 +24,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
     private readonly string? _workerDeviceId;
     private readonly IResponsesRuntime? _responsesRuntime;
     private readonly ISummaryProvider? _summaryProvider;
+    private readonly ITextAgentChatClientFactory? _textAgentChatClientFactory;
+    private readonly IReadOnlyList<IEmailProviderClient>? _emailProviders;
 
     public TestApplicationFactory()
         : this(null, true, null)
@@ -38,7 +42,9 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         IFakeDelayAdapter? fakeDelayAdapter = null,
         string? workerDeviceId = null,
         IResponsesRuntime? responsesRuntime = null,
-        ISummaryProvider? summaryProvider = null)
+        ISummaryProvider? summaryProvider = null,
+        ITextAgentChatClientFactory? textAgentChatClientFactory = null,
+        IReadOnlyList<IEmailProviderClient>? emailProviders = null)
     {
         DatabasePath = databasePath ?? Path.Combine(
             Path.GetTempPath(),
@@ -52,6 +58,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         _workerDeviceId = workerDeviceId;
         _responsesRuntime = responsesRuntime;
         _summaryProvider = summaryProvider;
+        _textAgentChatClientFactory = textAgentChatClientFactory;
+        _emailProviders = emailProviders;
     }
 
     public string DatabasePath { get; }
@@ -149,6 +157,25 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
             {
                 services.RemoveAll<ISummaryProvider>();
                 services.AddSingleton(_summaryProvider);
+            });
+        }
+        if (_textAgentChatClientFactory is not null)
+        {
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ITextAgentChatClientFactory>();
+                services.AddSingleton(_textAgentChatClientFactory);
+            });
+        }
+        if (_emailProviders is not null)
+        {
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IEmailProviderClient>();
+                foreach (var provider in _emailProviders)
+                {
+                    services.AddSingleton(provider);
+                }
             });
         }
     }

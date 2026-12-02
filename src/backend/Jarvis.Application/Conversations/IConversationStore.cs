@@ -36,6 +36,11 @@ public interface IConversationStore
         Guid conversationId,
         CancellationToken cancellationToken);
 
+    Task<ConversationListResponse> ListAsync(
+        Guid userId,
+        int limit,
+        CancellationToken cancellationToken);
+
     Task<MessagePageResponse?> GetMessagesAsync(
         Guid userId,
         Guid conversationId,

@@ -626,6 +626,67 @@
             "MobileBearer": []
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "ConversationEndpoints"
+        ],
+        "summary": "Lists recent conversations owned by the authenticated user.",
+        "operationId": "ListConversations",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
       }
     },
     "/api/v1/conversations/{conversationId}": {
@@ -861,6 +922,114 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/turns/text": {
+      "post": {
+        "tags": [
+          "ConversationEndpoints"
+        ],
+        "summary": "Executes a voice-independent text agent turn through the backend Microsoft Agent Framework harness.",
+        "operationId": "CreateTextAgentTurn",
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TextAgentTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextAgentTurnResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3410,6 +3579,221 @@
           }
         ]
       }
+    },
+    "/api/v1/email/accounts": {
+      "get": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Lists Outlook and Gmail connection states for the authenticated user.",
+        "operationId": "ListEmailAccounts",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailAccountsListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/email/oauth/{provider}/start": {
+      "post": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Creates a PKCE OAuth authorization URL so the user can connect Outlook or Gmail in their browser.",
+        "operationId": "StartEmailOAuth",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartEmailOAuthResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/email/oauth/{provider}/callback": {
+      "get": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Browser redirect callback that validates one-time PKCE state and persists the encrypted mailbox refresh token.",
+        "operationId": "CompleteEmailOAuthCallback",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          }
+        }
+      }
+    },
+    "/api/v1/email/accounts/{provider}": {
+      "delete": {
+        "tags": [
+          "EmailEndpoints"
+        ],
+        "summary": "Disconnects an Outlook or Gmail account for the authenticated user.",
+        "operationId": "DisconnectEmailAccount",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisconnectEmailAccountResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -3641,6 +4025,20 @@
           }
         }
       },
+      "ConversationListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversationSummaryItem"
+            }
+          }
+        }
+      },
       "ConversationResponse": {
         "required": [
           "id",
@@ -3700,6 +4098,53 @@
           "active",
           "archived"
         ]
+      },
+      "ConversationSummaryItem": {
+        "required": [
+          "id",
+          "title",
+          "status",
+          "lastActivityAtMs",
+          "createdAtMs",
+          "messageCount"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConversationStatusValue"
+          },
+          "lastActivityAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "createdAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "messageCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
       },
       "CreateConversationRequest": {
         "required": [
@@ -4686,6 +5131,91 @@
           }
         }
       },
+      "DisconnectEmailAccountResponse": {
+        "required": [
+          "provider",
+          "disconnected"
+        ],
+        "type": "object",
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/EmailProviderValue"
+          },
+          "disconnected": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EmailAccountConnectionResponse": {
+        "required": [
+          "provider",
+          "connected",
+          "oAuthReady",
+          "displayAddress",
+          "scopes",
+          "connectedAtMs",
+          "detail"
+        ],
+        "type": "object",
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/EmailProviderValue"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "oAuthReady": {
+            "type": "boolean"
+          },
+          "displayAddress": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "connectedAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "EmailAccountsListResponse": {
+        "required": [
+          "accounts"
+        ],
+        "type": "object",
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailAccountConnectionResponse"
+            }
+          }
+        }
+      },
+      "EmailProviderValue": {
+        "enum": [
+          "outlook",
+          "gmail"
+        ]
+      },
       "HealthResponse": {
         "required": [
           "status",
@@ -5595,6 +6125,34 @@
           "failed"
         ]
       },
+      "StartEmailOAuthResponse": {
+        "required": [
+          "provider",
+          "authorizationUrl",
+          "state",
+          "expiresAtMs"
+        ],
+        "type": "object",
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/EmailProviderValue"
+          },
+          "authorizationUrl": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "expiresAtMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "TaskAcceptedResponse": {
         "required": [
           "accepted",
@@ -6184,6 +6742,135 @@
           }
         }
       },
+      "TextAgentActionResult": {
+        "required": [
+          "type",
+          "succeeded"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "boolean"
+          },
+          "taskId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "memoryId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "TextAgentTurnRequest": {
+        "required": [
+          "clientRequestId",
+          "text"
+        ],
+        "type": "object",
+        "properties": {
+          "clientRequestId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "preferredDeviceId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "allowedRoots": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowWriteFiles": {
+            "type": "boolean",
+            "default": false
+          },
+          "allowRunCommands": {
+            "type": "boolean",
+            "default": false
+          },
+          "allowNetwork": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "TextAgentTurnResponse": {
+        "required": [
+          "conversationId",
+          "userMessageId",
+          "userMessageSequence",
+          "assistantMessageId",
+          "assistantMessageSequence",
+          "assistantText",
+          "actions"
+        ],
+        "type": "object",
+        "properties": {
+          "conversationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "userMessageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "userMessageSequence": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "assistantMessageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assistantMessageSequence": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "assistantText": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TextAgentActionResult"
+            }
+          }
+        }
+      },
       "TypedMessageRequest": {
         "required": [
           "clientRequestId",
@@ -6303,6 +6990,9 @@
     },
     {
       "name": "ApprovalEndpoints"
+    },
+    {
+      "name": "EmailEndpoints"
     }
   ]
 }

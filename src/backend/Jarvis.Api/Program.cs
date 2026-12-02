@@ -6,6 +6,7 @@ using Jarvis.Api.Configuration;
 using Jarvis.Api.Conversations;
 using Jarvis.Api.Approvals;
 using Jarvis.Api.Devices;
+using Jarvis.Api.Email;
 using Jarvis.Api.Outbox;
 using Jarvis.Api.Realtime;
 using Jarvis.Api.Tasks;
@@ -14,6 +15,7 @@ using Jarvis.Api.Memory;
 using Jarvis.Api.Mobile;
 using Jarvis.Api.Observability;
 using Jarvis.Api.Diagnostics;
+using Jarvis.Application.Email;
 using Jarvis.Application.Outbox;
 using Jarvis.Application.Mobile;
 using Jarvis.Contracts;
@@ -39,6 +41,8 @@ builder.Services
 builder.Services.AddSingleton<DiagnosticsRegistry>();
 builder.Services.AddScoped<DiagnosticsService>();
 
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<IEmailTokenProtector, DataProtectionEmailTokenProtector>();
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi(options =>
 {
@@ -67,6 +71,7 @@ builder.Services.AddOpenApi(options =>
     {
         if (operation.OperationId is "CreateConversation"
             or "AddTypedConversationMessage"
+            or "CreateTextAgentTurn"
             or "GetDesktopRealtimeDevice"
             or "CreateRealtimeClientSecret"
             or "MarkRealtimeSessionConnected"
@@ -131,6 +136,15 @@ builder.Services.AddOpenApi(options =>
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/memory-facts",
                 StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/email/accounts",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.EndsWith(
+                "/start",
+                StringComparison.OrdinalIgnoreCase) == true
+                && context.Description.RelativePath.StartsWith(
+                    "api/v1/email/oauth",
+                    StringComparison.OrdinalIgnoreCase)
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/devices/register",
                 StringComparison.OrdinalIgnoreCase) == true
@@ -349,6 +363,7 @@ app.MapNotificationEndpoints();
 app.MapMemoryEndpoints();
 app.MapApprovalEndpoints();
 app.MapDeviceEndpoints();
+app.MapEmailEndpoints();
 app.MapMobilePairingEndpoints();
 app.MapHub<ClientHub>("/hubs/client").RequireAuthorization();
 app.MapHub<DeviceHub>("/hubs/device").RequireAuthorization(AuthenticationConstants.DevicePolicy);
