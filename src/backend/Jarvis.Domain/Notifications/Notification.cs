@@ -36,7 +36,7 @@ public static class NotificationActionPolicy
         string.Equals(actionId, Acknowledge, StringComparison.Ordinal);
 
     public static string ActionsJsonForType(string type) =>
-        type is "task.completed" or "task.failed" or "task.cancelled"
+        type is "task.completed" or "task.failed" or "task.cancelled" or "email.important"
             ? AcknowledgeActionsJson
             : NoActionsJson;
 }

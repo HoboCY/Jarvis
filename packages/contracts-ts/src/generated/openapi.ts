@@ -797,6 +797,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/email/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Gets scheduled important-email monitor preferences and last scan summary. */
+        get: operations["GetEmailMonitorStatus"];
+        /** Updates scheduled important-email monitor preferences and VIP/keyword rules. */
+        put: operations["UpdateEmailMonitorSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/email/monitor/run-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Immediately scans connected mailboxes for new important emails and creates notifications. */
+        post: operations["RunEmailMonitorNow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1142,11 +1177,38 @@ export interface components {
         EmailAccountsListResponse: {
             accounts: components["schemas"]["EmailAccountConnectionResponse"][];
         };
+        EmailMonitorSettingsResponse: {
+            enabled: boolean;
+            /** Format: int32 */
+            intervalMinutes: number | string;
+            /** Format: int32 */
+            maxEmailsPerCheck: number | string;
+            useAiClassification: boolean;
+            vipSenders: string[];
+            importantKeywords: string[];
+            /** Format: int64 */
+            lastCheckedAtMs: null | number | string;
+            lastSummary: null | string;
+            lastError: null | string;
+            /** Format: int32 */
+            connectedAccountCount: number | string;
+        };
         /** @enum {unknown} */
         EmailProviderValue: "outlook" | "gmail";
         HealthResponse: {
             status: string;
             healthy: boolean;
+        };
+        ImportantEmailAlertItem: {
+            provider: components["schemas"]["EmailProviderValue"];
+            messageId: string;
+            subject: string;
+            from: string;
+            receivedAtUtc: null | string;
+            importanceLevel: string;
+            reason: string;
+            /** Format: uuid */
+            notificationId: null | string;
         };
         MemoryFactRetractResponse: {
             /** Format: uuid */
@@ -1365,6 +1427,23 @@ export interface components {
         };
         /** @enum {unknown} */
         RealtimeSessionStatusValue: "created" | "connected" | "rotated" | "disconnected" | "failed";
+        RunEmailMonitorResponse: {
+            /** Format: int32 */
+            checkedAccounts: number | string;
+            /** Format: int32 */
+            scannedCount: number | string;
+            /** Format: int32 */
+            unseenCount: number | string;
+            /** Format: int32 */
+            importantCount: number | string;
+            /** Format: int32 */
+            notificationsCreated: number | string;
+            /** Format: int64 */
+            checkedAtMs: number | string;
+            summary: string;
+            warnings: string[];
+            alerts: components["schemas"]["ImportantEmailAlertItem"][];
+        };
         StartEmailOAuthResponse: {
             provider: components["schemas"]["EmailProviderValue"];
             authorizationUrl: string;
@@ -1562,6 +1641,16 @@ export interface components {
             /** Format: int64 */
             sequence: number | string;
             accepted: boolean;
+        };
+        UpdateEmailMonitorRequest: {
+            enabled: boolean;
+            /** Format: int32 */
+            intervalMinutes: number | string;
+            /** Format: int32 */
+            maxEmailsPerCheck: number | string;
+            useAiClassification: boolean;
+            vipSenders?: null | string[];
+            importantKeywords?: null | string[];
         };
         WakeWordBootstrapResponse: {
             enabled: boolean;
@@ -4089,6 +4178,106 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetEmailMonitorStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailMonitorSettingsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    UpdateEmailMonitorSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEmailMonitorRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailMonitorSettingsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    RunEmailMonitorNow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunEmailMonitorResponse"];
                 };
             };
             /** @description Unauthorized */

@@ -1905,3 +1905,81 @@ ol {
     transition: none !important;
   }
 }
+
+.email-monitor-box {
+  display: flex;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  flex-direction: column;
+  gap: 8px;
+}
+
+.email-monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.email-monitor-head strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.email-monitor-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.email-monitor-controls select {
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.email-monitor-status {
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.email-monitor-error {
+  color: #e36d5b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.email-monitor-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.email-monitor-rules summary {
+  cursor: pointer;
+  color: var(--text-soft);
+}
+
+.email-monitor-rules label {
+  display: flex;
+  margin-top: 6px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.email-monitor-rules input {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 11px;
+}

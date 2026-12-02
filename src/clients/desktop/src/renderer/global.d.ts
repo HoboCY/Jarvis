@@ -49,6 +49,16 @@ interface Window {
     listEmailAccounts?: () => Promise<unknown>;
     connectEmailAccount?: (provider: "outlook" | "gmail") => Promise<{ opened: boolean; provider: string; expiresAtMs?: number }>;
     disconnectEmailAccount?: (provider: "outlook" | "gmail") => Promise<unknown>;
+    getEmailMonitor?: () => Promise<unknown>;
+    updateEmailMonitor?: (input: {
+      enabled: boolean;
+      intervalMinutes: number;
+      maxEmailsPerCheck: number;
+      useAiClassification: boolean;
+      vipSenders: string[];
+      importantKeywords: string[];
+    }) => Promise<unknown>;
+    runEmailMonitorNow?: () => Promise<unknown>;
     createRealtimeClientSecret: (input: {
       conversationId: string;
       deviceId: string;

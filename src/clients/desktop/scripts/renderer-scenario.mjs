@@ -731,6 +731,41 @@ function registerScenarioIpc() {
   registerHandler("backend:listEmailAccounts", () => ({ accounts: [] }));
   registerHandler("backend:connectEmailAccount", () => ({ opened: true, provider: "outlook" }));
   registerHandler("backend:disconnectEmailAccount", () => ({ provider: "outlook", disconnected: true }));
+  registerHandler("backend:getEmailMonitor", () => ({
+    enabled: false,
+    intervalMinutes: 10,
+    maxEmailsPerCheck: 15,
+    useAiClassification: true,
+    vipSenders: [],
+    importantKeywords: [],
+    lastCheckedAtMs: null,
+    lastSummary: null,
+    lastError: null,
+    connectedAccountCount: 0
+  }));
+  registerHandler("backend:updateEmailMonitor", (_event, input) => ({
+    enabled: Boolean(input?.enabled),
+    intervalMinutes: Number(input?.intervalMinutes ?? 10),
+    maxEmailsPerCheck: Number(input?.maxEmailsPerCheck ?? 15),
+    useAiClassification: Boolean(input?.useAiClassification ?? true),
+    vipSenders: Array.isArray(input?.vipSenders) ? input.vipSenders : [],
+    importantKeywords: Array.isArray(input?.importantKeywords) ? input.importantKeywords : [],
+    lastCheckedAtMs: null,
+    lastSummary: null,
+    lastError: null,
+    connectedAccountCount: 0
+  }));
+  registerHandler("backend:runEmailMonitorNow", () => ({
+    checkedAccounts: 0,
+    scannedCount: 0,
+    unseenCount: 0,
+    importantCount: 0,
+    notificationsCreated: 0,
+    checkedAtMs: Date.now(),
+    summary: "尚未连接任何邮箱，跳过本次巡检。",
+    warnings: [],
+    alerts: []
+  }));
   registerHandler("backend:sendTextTurn", () => ({ accepted: true }));
   registerHandler("desktop:selectWorkspaceDirectory", () => ({ canceled: true }));
   registerHandler("backend:realtimeConnected", () => ({ accepted: true }));

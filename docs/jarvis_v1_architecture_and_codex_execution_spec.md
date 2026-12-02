@@ -2506,3 +2506,21 @@ C# Device Node + Codex
    - Desktop 新增乐观用户消息与「思考中」占位气泡、零依赖防 XSS 的纯 React Markdown 渲染（`MarkdownMessage`）、工作目录选择与权限勾选、历史会话切换与主窗口 `did-fail-load` 恢复保护。
 
 详见 [phase-10-text-first-agent-and-email-triage-report.md](./phases/phase-10-text-first-agent-and-email-triage-report.md)。
+
+---
+
+# 32. 架构演进实现记录（Phase 11：重要邮件定时巡检与通知推送）
+
+在 Phase 10 的基础上，新增了后台定时巡检与重要邮件主动提醒闭环，全程复用既有 `Notifications + OutboxMessages + SignalR ClientHub` 可靠通知通道：
+
+1. **后端定时巡检与混合识别**：
+   - 新增领域实体 `EmailMonitorSetting`、`EmailMonitorSeenMessage` 及 EF Core 迁移 `AddEmailMonitoring`；
+   - `EmailMonitorService` 结合回溯窗口（默认 24 小时）、规则引擎（VIP 发件人、自定义关键词、退订/营销降噪）与 `LlmEmailImportanceClassifier`（基于 `ITextAgentChatClientFactory` 的批量 JSON 分类，异常时自动回退规则引擎），并按 `(UserId, Provider, ExternalMessageId)` 与 `Notification.DedupKey` 双重去重；
+   - `EmailMonitorHostedService`（`BackgroundService`）周期巡检到期用户并接入 `IRuntimeStateObserver`（`EmailMonitor` worker 状态）；
+   - `EmailTriageToolPlugin` 新增 `get_email_monitor_status` 与 `configure_email_monitor` 两个 MAF 工具，支持在对话中直接口头配置 VIP/关键词与巡检频率。
+2. **API 与端上推送**：
+   - 新增 `GET /api/v1/email/monitor`、`PUT /api/v1/email/monitor`、`POST /api/v1/email/monitor/run-now`；
+   - `NotificationActionPolicy` 支持 `email.important` 提供 `acknowledge` 确认动作；
+   - Desktop 主进程在收到 `notification.created` 时同时触发应用内浮层通知与原生系统通知（`Electron.Notification`，点击自动唤起主窗口），右侧控制面板提供频率/AI 开关/VIP 与关键词规则/「立即巡检」入口，通知卡片支持「让 Jarvis 详情整理」；Mobile 同步支持巡检开关与「立即巡检」。
+
+详见 [phase-11-email-monitor-notifications-report.md](./phases/phase-11-email-monitor-notifications-report.md)。

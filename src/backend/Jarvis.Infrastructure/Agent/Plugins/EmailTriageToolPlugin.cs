@@ -11,7 +11,9 @@ namespace Jarvis.Infrastructure.Agent.Plugins;
 /// Read operations are bounded and sanitized; all mutating mailbox actions go through
 /// explicit user confirmation proposals rather than silent execution.
 /// </summary>
-public sealed class EmailTriageToolPlugin(EmailToolService emailService) : IAgentToolPlugin
+public sealed class EmailTriageToolPlugin(
+    EmailToolService emailService,
+    EmailMonitorService monitorService) : IAgentToolPlugin
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -178,7 +180,80 @@ public sealed class EmailTriageToolPlugin(EmailToolService emailService) : IAgen
             name: "propose_email_action",
             description: "Propose a mutating Outlook/Gmail action (archive, mark_read, move_folder, apply_label, create_draft_reply) for user review without executing it silently.");
 
-        return [listAccounts, listEmails, readEmail, proposeEmailAction];
+        var getMonitorStatus = AIFunctionFactory.Create(
+            async (CancellationToken cancellationToken = default) =>
+            {
+                var status = await monitorService.GetStatusAsync(context.Request.UserId, cancellationToken);
+                context.RecordAction(new TextAgentActionResult(
+                    "get_email_monitor_status",
+                    true,
+                    Detail: $"enabled={status.Enabled}, interval={status.IntervalMinutes}m"));
+                return JsonSerializer.Serialize(status, JsonOptions);
+            },
+            name: "get_email_monitor_status",
+            description: "Get the scheduled important-email monitor configuration, VIP/keyword rules, and last scan summary.");
+
+        var configureMonitor = AIFunctionFactory.Create(
+            async (
+                [Description("Enable or disable scheduled background monitoring.")] bool? enabled = null,
+                [Description("Polling interval in minutes (1-1440).")] int? intervalMinutes = null,
+                [Description("Whether to use AI classification alongside VIP/keyword rules.")] bool? useAiClassification = null,
+                [Description("Optional VIP sender addresses or domains to add (e.g. boss@company.com).")] string[]? addVipSenders = null,
+                [Description("Optional important keywords to add.")] string[]? addKeywords = null,
+                [Description("When true, immediately run one monitor scan after saving settings.")] bool runNow = false,
+                CancellationToken cancellationToken = default) =>
+            {
+                var current = await monitorService.GetStatusAsync(context.Request.UserId, cancellationToken);
+                var mergedVips = current.VipSenders
+                    .Concat(addVipSenders ?? Array.Empty<string>())
+                    .Where(item => !string.IsNullOrWhiteSpace(item))
+                    .Select(item => item.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var mergedKeywords = current.ImportantKeywords
+                    .Concat(addKeywords ?? Array.Empty<string>())
+                    .Where(item => !string.IsNullOrWhiteSpace(item))
+                    .Select(item => item.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+                var updated = await monitorService.UpdateSettingsAsync(
+                    context.Request.UserId,
+                    new UpdateEmailMonitorRequest(
+                        Enabled: enabled ?? current.Enabled,
+                        IntervalMinutes: intervalMinutes ?? current.IntervalMinutes,
+                        MaxEmailsPerCheck: current.MaxEmailsPerCheck,
+                        UseAiClassification: useAiClassification ?? current.UseAiClassification,
+                        VipSenders: mergedVips,
+                        ImportantKeywords: mergedKeywords),
+                    cancellationToken);
+
+                RunEmailMonitorResponse? runResult = null;
+                if (runNow)
+                {
+                    runResult = await monitorService.RunForUserAsync(
+                        context.Request.UserId,
+                        manualTrigger: true,
+                        cancellationToken);
+                }
+
+                context.RecordAction(new TextAgentActionResult(
+                    "configure_email_monitor",
+                    true,
+                    Detail: runResult is not null
+                        ? $"enabled={updated.Enabled}, notificationsCreated={runResult.NotificationsCreated}"
+                        : $"enabled={updated.Enabled}, interval={updated.IntervalMinutes}m"));
+
+                return JsonSerializer.Serialize(new
+                {
+                    settings = updated,
+                    runResult
+                }, JsonOptions);
+            },
+            name: "configure_email_monitor",
+            description: "Configure scheduled important-email monitoring (enable/disable, interval, AI toggle, add VIP senders or keywords) and optionally run an immediate scan.");
+
+        return [listAccounts, listEmails, readEmail, proposeEmailAction, getMonitorStatus, configureMonitor];
     }
 
     private static bool TryParseOptionalProvider(string? value, out EmailProviderKind? provider)

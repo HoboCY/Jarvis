@@ -139,6 +139,9 @@ builder.Services.AddOpenApi(options =>
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/email/accounts",
                 StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/email/monitor",
+                StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.EndsWith(
                 "/start",
                 StringComparison.OrdinalIgnoreCase) == true

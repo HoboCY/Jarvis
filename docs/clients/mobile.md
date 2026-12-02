@@ -99,6 +99,11 @@ ASP.NET Core Data Protection, and offers a `jarvis://email-connected` return lin
 automatically refreshes mailbox connection status on returning to the foreground. No mailbox
 secrets or OAuth client secrets are ever shipped to or persisted on Mobile.
 
+Mobile also exposes scheduled important-email monitoring controls (`GET /api/v1/email/monitor`,
+`PUT /api/v1/email/monitor`, `POST /api/v1/email/monitor/run-now`) so users can pause/resume
+periodic checks or trigger an immediate scan; important-email alerts (`email.important`) flow
+through the durable Notification + SignalR Outbox feed.
+
 SignalR is a foreground hint only. On initial foreground and reconnect, Mobile
 pulls unread notifications, all non-terminal tasks and pending approvals over
 HTTP. Event IDs and entity versions are deduplicated. The task, notification
