@@ -160,6 +160,11 @@ export class MobileApiSession {
     return readJson<T>(response);
   }
 
+  public async deleteJson<T>(path: string, options: MobileRequestOptions = {}): Promise<T> {
+    const response = await this.request(path, { ...options, method: "DELETE" });
+    return readJson<T>(response);
+  }
+
   public async revoke(): Promise<void> {
     // A transport failure does not prove that the server revoked the session;
     // request() leaves both process-local access and durable refresh intact so

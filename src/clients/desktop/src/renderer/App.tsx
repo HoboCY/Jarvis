@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
 import "./app.css";
+import { MarkdownMessage } from "./MarkdownMessage.js";
 import {
   ConversationSelectionOperationCoordinator,
   restoreSelectedConversation,
@@ -8,6 +9,7 @@ import {
 } from "./conversation-flow.js";
 import {
   canSendRealtimeText,
+  canSendTextMessage,
   RealtimeAutoConnectGate,
   RealtimeConnectGate
 } from "./realtime-connect-flow.js";
@@ -98,6 +100,26 @@ type Conversation = {
   messages: Message[];
   messageCount: number;
 };
+
+type ConversationSummaryItem = {
+  id: string;
+  title: string;
+  messageCount: number;
+};
+
+type DesktopEmailAccount = {
+  provider: "outlook" | "gmail";
+  connected: boolean;
+  oauthReady: boolean;
+  displayAddress: string | null;
+  detail: string | null;
+};
+
+function workspaceLabel(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, "");
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || normalized;
+}
 
 type ClientSecret = {
   realtimeSessionId: string;
@@ -698,6 +720,16 @@ export function App() {
   const [mobilePairing, setMobilePairing] = useState<MobilePairing | undefined>();
   const [mobilePairingActionKey, setMobilePairingActionKey] = useState<string | undefined>();
   const [creatingMobilePairing, setCreatingMobilePairing] = useState(false);
+  const [textTurnInFlight, setTextTurnInFlight] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<{ conversationId: string; userMessageId: string; text: string } | undefined>();
+  const [workspaceRoot, setWorkspaceRoot] = useState<string | undefined>();
+  const [allowWriteFiles, setAllowWriteFiles] = useState(false);
+  const [allowRunCommands, setAllowRunCommands] = useState(false);
+  const [recentConversations, setRecentConversations] = useState<readonly ConversationSummaryItem[]>([]);
+  const [emailAccounts, setEmailAccounts] = useState<readonly DesktopEmailAccount[]>([]);
+  const [emailBusyProvider, setEmailBusyProvider] = useState<"outlook" | "gmail" | undefined>();
+  const [emailNotice, setEmailNotice] = useState<string | undefined>();
+  const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const controller = useRef<DesktopRealtimeController | undefined>(undefined);
   const shutdownStarted = useRef(false);
   const shutdownRequests = useRef(new Set<string>());
@@ -846,6 +878,15 @@ export function App() {
 
     const removeEventListener = window.jarvis.onBackendEvent(value => {
       try {
+        if (typeof value === "object"
+          && value !== null
+          && !Array.isArray(value)
+          && (value as Record<string, unknown>).type === "email.connectionUpdated") {
+          setEmailNotice(undefined);
+          void refreshEmailAccounts();
+          return;
+        }
+
         const currentFeed = feed.current;
         if (!currentFeed) {
           return;
@@ -1198,12 +1239,15 @@ export function App() {
       () => createConversationFor(generation));
   }
 
-  async function loadConversation(): Promise<void> {
+  async function loadConversation(overrideConversationId?: string): Promise<void> {
     if (shutdownStarted.current) {
       return;
     }
     const generation = conversationCoordinator.current!.begin();
-    const conversationId = conversationIdInput.trim();
+    const conversationId = (overrideConversationId ?? conversationIdInput).trim();
+    if (!conversationId) {
+      return;
+    }
     setError(undefined);
     await conversationCoordinator.current!.track(async () => {
       try {
@@ -1213,6 +1257,7 @@ export function App() {
         }
         const next = conversationFrom(value);
         await activateConversationAndPersist(next, generation);
+        void refreshRecentConversations();
       } catch (reason) {
         if (isCurrentConversationOperation(generation)) {
           setError(desktopActionMessage(reason));
@@ -1668,63 +1713,246 @@ export function App() {
     });
   }
 
+  async function refreshRecentConversations(): Promise<void> {
+    if (typeof window.jarvis.listConversations !== "function") {
+      return;
+    }
+    try {
+      const value = await window.jarvis.listConversations(20);
+      if (typeof value !== "object" || value === null || !("items" in value) || !Array.isArray(value.items)) {
+        return;
+      }
+      const items: ConversationSummaryItem[] = [];
+      for (const entry of value.items) {
+        if (typeof entry === "object" && entry !== null) {
+          const item = entry as Record<string, unknown>;
+          if (typeof item.id === "string" && item.id.trim().length > 0) {
+            items.push({
+              id: item.id,
+              title: typeof item.title === "string" && item.title.trim().length > 0 ? item.title : "新对话",
+              messageCount: typeof item.messageCount === "number" ? item.messageCount : 0
+            });
+          }
+        }
+      }
+      setRecentConversations(items);
+    } catch {
+      // Listing conversations is a best-effort convenience enhancement.
+    }
+  }
+
+  async function refreshEmailAccounts(): Promise<void> {
+    if (typeof window.jarvis.listEmailAccounts !== "function") {
+      return;
+    }
+    try {
+      const value = await window.jarvis.listEmailAccounts();
+      if (typeof value !== "object" || value === null || !("accounts" in value) || !Array.isArray(value.accounts)) {
+        return;
+      }
+      const next: DesktopEmailAccount[] = [];
+      for (const entry of value.accounts) {
+        if (typeof entry !== "object" || entry === null) {
+          continue;
+        }
+        const item = entry as Record<string, unknown>;
+        const provider = item.provider === "outlook" || item.provider === "gmail" ? item.provider : undefined;
+        if (!provider) {
+          continue;
+        }
+        next.push({
+          provider,
+          connected: item.connected === true,
+          oauthReady: item.oAuthReady === true || item.oauthReady === true,
+          displayAddress: typeof item.displayAddress === "string" ? item.displayAddress : null,
+          detail: typeof item.detail === "string" ? item.detail : null
+        });
+      }
+      setEmailAccounts(next);
+    } catch {
+      // Email status refresh is best-effort and never blocks core chat or tasks.
+    }
+  }
+
+  async function connectEmailAccount(provider: "outlook" | "gmail"): Promise<void> {
+    if (typeof window.jarvis.connectEmailAccount !== "function") {
+      return;
+    }
+    const label = provider === "outlook" ? "Outlook" : "Gmail";
+    const current = emailAccounts.find(account => account.provider === provider);
+    if (current && !current.oauthReady) {
+      setEmailNotice(`${label} 尚未配置应用级 OAuth ClientId，请先在后端配置 Email:${label}:ClientId 并重启后端。`);
+      return;
+    }
+    setEmailBusyProvider(provider);
+    setEmailNotice(undefined);
+    setError(undefined);
+    try {
+      await window.jarvis.connectEmailAccount(provider);
+      setEmailNotice(`已在浏览器打开 ${label} 授权页，完成登录后回到此处即可自动刷新状态。`);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setEmailBusyProvider(undefined);
+    }
+  }
+
+  async function disconnectEmailAccount(provider: "outlook" | "gmail"): Promise<void> {
+    if (typeof window.jarvis.disconnectEmailAccount !== "function") {
+      return;
+    }
+    setEmailBusyProvider(provider);
+    setEmailNotice(undefined);
+    setError(undefined);
+    try {
+      await window.jarvis.disconnectEmailAccount(provider);
+      await refreshEmailAccounts();
+      setEmailNotice(`已断开 ${provider === "outlook" ? "Outlook" : "Gmail"} 邮箱连接。`);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setEmailBusyProvider(undefined);
+    }
+  }
+
+  useEffect(() => {
+    void refreshEmailAccounts();
+    const handleFocus = (): void => {
+      void refreshEmailAccounts();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, []);
+
+  async function selectWorkspaceDirectory(): Promise<void> {
+    if (typeof window.jarvis.selectWorkspaceDirectory !== "function") {
+      return;
+    }
+    try {
+      const result = await window.jarvis.selectWorkspaceDirectory();
+      if (!result.canceled && typeof result.path === "string" && result.path.trim().length > 0) {
+        setWorkspaceRoot(result.path.trim());
+      }
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    }
+  }
+
   async function sendTyped(): Promise<void> {
     const text = draft.trim();
     const activeConversation = conversationRef.current ?? conversation;
-    if (!text || !activeConversation) {
+    if (!text || !activeConversation || textTurnInFlight) {
       return;
     }
 
     const activeController = controller.current;
     const conversationSelection = conversationCoordinator.current!.capture(activeConversation.id);
-    if (!canSendRealtimeText(status, connectGate.current?.isRunning ?? false)
-      || !activeController
-      || activeController.activeConversationId !== activeConversation.id
-      || !conversationCoordinator.current!.owns(
-        conversationSelection,
-        conversationRef.current?.id,
-        shutdownStarted.current)) {
-      setError("请等待 Realtime 连接成功后再发送文字。");
+    const ownsActiveConversation = (): boolean => conversationCoordinator.current!.owns(
+      conversationSelection,
+      conversationRef.current?.id,
+      shutdownStarted.current);
+
+    // Route normal typed messages directly to the backend MAF Agent Harness (with email/task/memory tools).
+    // Preserve the Realtime typed-fixture path only when Phase 9B live voice observation is explicitly active
+    // or when the text-turn bridge is unavailable.
+    const preferRealtimeTypedFixture = Boolean(window.jarvisPhase9b)
+      || typeof window.jarvis.sendTextTurn !== "function";
+    if (preferRealtimeTypedFixture
+      && canSendRealtimeText(status, connectGate.current?.isRunning ?? false)
+      && activeController
+      && activeController.activeConversationId === activeConversation.id
+      && ownsActiveConversation()) {
+      setDraft("");
+
+      const persistTyped = async (persistedText: string): Promise<void> => {
+        await window.jarvis.addTypedMessage({
+          conversationId: activeConversation.id,
+          clientRequestId: crypto.randomUUID(),
+          text: persistedText,
+          realtimeSessionId: activeController.realtimeSessionId,
+          idempotencyKey: crypto.randomUUID()
+        });
+        if (!ownsActiveConversation()) {
+          return;
+        }
+        const refreshed = await window.jarvis.getConversation(activeConversation.id);
+        if (ownsActiveConversation()) {
+          setActiveConversationFromBinding(
+            conversationFrom(refreshed),
+            conversationSelection,
+            activeConversation.id);
+        }
+      };
+
+      try {
+        await activeController.sendTyped(text, persistTyped);
+      } catch (reason) {
+        if (ownsActiveConversation()) {
+          setError(desktopActionMessage(reason));
+        }
+      }
       return;
     }
 
-    setDraft("");
+    // Text-First Agent mode: send directly to the backend MAF Harness without requiring voice.
+    if (typeof window.jarvis.sendTextTurn !== "function" || !ownsActiveConversation()) {
+      setError("后端纯文本 Agent 尚未就绪，请先连接后端或语音会话。");
+      return;
+    }
 
-    const persistTyped = async (persistedText: string): Promise<void> => {
-      await window.jarvis.addTypedMessage({
+    const scrollConversationToBottom = (): void => {
+      requestAnimationFrame(() => {
+        const scroller = conversationScrollRef.current;
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+      });
+    };
+
+    setDraft("");
+    setError(undefined);
+    setPendingTurn({
+      conversationId: activeConversation.id,
+      userMessageId: crypto.randomUUID(),
+      text
+    });
+    setTextTurnInFlight(true);
+    scrollConversationToBottom();
+    try {
+      await window.jarvis.sendTextTurn({
         conversationId: activeConversation.id,
         clientRequestId: crypto.randomUUID(),
-        text: persistedText,
-        realtimeSessionId: activeController.realtimeSessionId,
+        text,
+        preferredDeviceId: device?.deviceId ?? null,
+        allowedRoots: workspaceRoot ? [workspaceRoot] : [],
+        allowWriteFiles: Boolean(workspaceRoot) && allowWriteFiles,
+        allowRunCommands: Boolean(workspaceRoot) && allowRunCommands,
+        allowNetwork: false,
         idempotencyKey: crypto.randomUUID()
       });
-      if (!conversationCoordinator.current!.owns(
-        conversationSelection,
-        conversationRef.current?.id,
-        shutdownStarted.current)) {
+      if (!ownsActiveConversation()) {
         return;
       }
       const refreshed = await window.jarvis.getConversation(activeConversation.id);
-      if (conversationCoordinator.current!.owns(
-        conversationSelection,
-        conversationRef.current?.id,
-        shutdownStarted.current)) {
+      if (ownsActiveConversation()) {
+        setPendingTurn(undefined);
         setActiveConversationFromBinding(
           conversationFrom(refreshed),
           conversationSelection,
           activeConversation.id);
+        scrollConversationToBottom();
       }
-    };
-
-    try {
-      await activeController.sendTyped(text, persistTyped);
+      await refreshFeed(activeConversation.id);
+      await refreshRecentConversations();
     } catch (reason) {
-      if (conversationCoordinator.current!.owns(
-        conversationSelection,
-        conversationRef.current?.id,
-        shutdownStarted.current)) {
+      if (ownsActiveConversation()) {
+        setPendingTurn(undefined);
+        setDraft(current => (current.trim().length === 0 ? text : current));
         setError(desktopActionMessage(reason));
       }
+    } finally {
+      setPendingTurn(current => (current?.conversationId === activeConversation.id ? undefined : current));
+      setTextTurnInFlight(false);
     }
   }
 
@@ -2004,13 +2232,35 @@ export function App() {
                     onClick={() => void loadConversation()}
                   >加载</button>
                 </div>
+                {recentConversations.length > 0 ? (
+                  <div className="recent-conversations">
+                    <small>最近会话</small>
+                    <ul>
+                      {recentConversations.slice(0, 8).map(item => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className={conversation?.id === item.id ? "is-active" : ""}
+                            onClick={() => {
+                              setConversationIdInput(item.id);
+                              void loadConversation(item.id);
+                            }}
+                          >
+                            <span>{item.title}</span>
+                            <small>{item.messageCount}</small>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
                 {conversation ? <small>{conversation.id}</small> : null}
               </div>
             </details>
           </div>
         </header>
 
-        <div className="conversation-scroll">
+        <div className="conversation-scroll" ref={conversationScrollRef}>
           <section
             className={`assistant-presence ${conversation ? "has-conversation" : ""}`}
             aria-labelledby="assistant-heading"
@@ -2056,11 +2306,15 @@ export function App() {
                 <p className="section-kicker">当前会话</p>
                 <h2>{conversation?.title ?? "还没有开始对话"}</h2>
               </div>
-              {conversation ? <span>{conversation.messageCount} 条消息</span> : null}
+              {conversation ? (
+                <span>
+                  {conversation.messageCount + (pendingTurn && pendingTurn.conversationId === conversation.id ? 1 : 0)} 条消息
+                </span>
+              ) : null}
             </div>
-            {conversation?.messages.length ? (
+            {(conversation?.messages.length ?? 0) > 0 || (pendingTurn && conversation && pendingTurn.conversationId === conversation.id) ? (
               <ol className="message-list">
-                {conversation.messages.map(message => {
+                {conversation?.messages.map(message => {
                   const fromAssistant = message.role.toLowerCase() === "assistant";
                   return (
                     <li className={fromAssistant ? "is-assistant" : "is-user"} key={message.id}>
@@ -2068,10 +2322,37 @@ export function App() {
                         <span>{fromAssistant ? "JARVIS" : "你"}</span>
                         <small>{message.status}</small>
                       </div>
-                      <p>{message.text ?? "（无文字内容）"}</p>
+                      {fromAssistant
+                        ? <MarkdownMessage content={message.text ?? "（无文字内容）"} />
+                        : <p>{message.text ?? "（无文字内容）"}</p>}
                     </li>
                   );
                 })}
+                {pendingTurn && conversation && pendingTurn.conversationId === conversation.id ? (
+                  <>
+                    <li className="is-user is-pending" key={pendingTurn.userMessageId}>
+                      <div className="message-meta">
+                        <span>你</span>
+                        <small>已发送</small>
+                      </div>
+                      <p>{pendingTurn.text}</p>
+                    </li>
+                    <li className="is-assistant is-thinking" key={`${pendingTurn.userMessageId}-thinking`} aria-live="polite">
+                      <div className="message-meta">
+                        <span>JARVIS</span>
+                        <small>处理中…</small>
+                      </div>
+                      <div className="message-thinking">
+                        <span className="thinking-dots" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                        <span>Jarvis 正在思考并调用工具…</span>
+                      </div>
+                    </li>
+                  </>
+                ) : null}
               </ol>
             ) : (
               <div className="empty-conversation">
@@ -2085,13 +2366,80 @@ export function App() {
         </div>
 
         <footer className="composer-wrap">
+          <div className="agent-toolbar">
+            <div className="agent-toolbar-group">
+              <span className={`agent-mode-pill ${textTurnInFlight ? "is-busy" : status === "connected" ? "is-voice" : "is-text"}`}>
+                {textTurnInFlight
+                  ? "Agent 处理中…"
+                  : status === "connected"
+                    ? "语音 + 文本在线"
+                    : "纯文本 Agent 就绪"}
+              </span>
+              <button
+                type="button"
+                className="agent-chip"
+                onClick={() => setDraft("帮我整理今天 Outlook 和 Gmail 的未读邮件，按紧急待办、需回复、仅知悉、可归档分类，并标出截止时间。")}
+              >
+                整理未读邮件
+              </button>
+              <button
+                type="button"
+                className="agent-chip"
+                onClick={() => setDraft("检查当前 Outlook 和 Gmail 邮箱连接状态")}
+              >
+                检查邮箱连接
+              </button>
+            </div>
+            <div className="agent-toolbar-group">
+              {typeof window.jarvis.selectWorkspaceDirectory === "function" ? (
+                <button
+                  type="button"
+                  className="agent-chip"
+                  onClick={() => void selectWorkspaceDirectory()}
+                >
+                  {workspaceRoot ? `目录：${workspaceLabel(workspaceRoot)}` : "选择工作目录"}
+                </button>
+              ) : null}
+              {workspaceRoot ? (
+                <>
+                  <label className="agent-toggle">
+                    <input
+                      type="checkbox"
+                      checked={allowWriteFiles}
+                      onChange={event => setAllowWriteFiles(event.target.checked)}
+                    />
+                    可写(需审批)
+                  </label>
+                  <label className="agent-toggle">
+                    <input
+                      type="checkbox"
+                      checked={allowRunCommands}
+                      onChange={event => setAllowRunCommands(event.target.checked)}
+                    />
+                    命令(需审批)
+                  </label>
+                  <button
+                    type="button"
+                    className="agent-chip"
+                    onClick={() => {
+                      setWorkspaceRoot(undefined);
+                      setAllowWriteFiles(false);
+                      setAllowRunCommands(false);
+                    }}
+                  >
+                    清除目录
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
           <form className="composer" onSubmit={event => { event.preventDefault(); void sendTyped(); }}>
             <input
               aria-label="Typed message"
               data-testid="phase9b-fixture-input"
               value={draft}
               onChange={event => setDraft(event.target.value)}
-              placeholder="输入消息或按住说话…"
+              placeholder="直接输入任务或消息（无需开启语音，例如：帮我整理未读邮件）…"
             />
             <button
               className={`composer-mic ${!muted ? "is-listening" : ""}`}
@@ -2106,14 +2454,20 @@ export function App() {
               className="composer-send"
               data-testid="phase9b-send-fixture"
               type="submit"
-              disabled={!conversation || !canSendRealtimeText(status, connectGate.current?.isRunning ?? false) || !draft.trim()}
+              disabled={!canSendTextMessage(
+                Boolean(conversation),
+                status,
+                connectGate.current?.isRunning ?? false,
+                textTurnInFlight,
+                typeof window.jarvis.sendTextTurn === "function"
+              ) || !draft.trim()}
               aria-label="发送文字"
             >
               <Icon name="send" size={20} />
             </button>
           </form>
           <div className="composer-note">
-            <span>输入 /task 和任务描述可委派后台任务</span>
+            <span>纯文本直接对话已就绪；输入 /task 任务描述 可直派后台任务（语音为可选项）</span>
             <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
               停止回答
             </button>
@@ -2133,6 +2487,59 @@ export function App() {
         </header>
 
         <div className="action-scroll">
+          {emailAccounts.length > 0 ? (
+            <section className="action-section email-accounts-section" id="email-panel" aria-label="Email Accounts">
+              <div className="action-section-title">
+                <h3>邮箱接入</h3>
+                <button type="button" className="text-action" onClick={() => void refreshEmailAccounts()}>
+                  刷新
+                </button>
+              </div>
+              <div className="email-account-list">
+                {emailAccounts.map(account => {
+                  const label = account.provider === "outlook" ? "Outlook" : "Gmail";
+                  const busy = emailBusyProvider === account.provider;
+                  return (
+                    <article className="email-account-item" key={account.provider}>
+                      <div className="email-account-meta">
+                        <strong>{label}</strong>
+                        <small>
+                          {account.connected
+                            ? `已接入：${account.displayAddress ?? label}`
+                            : account.oauthReady
+                              ? "未接入（点击一键浏览器授权）"
+                              : "未接入（待后端配置应用 ClientId）"}
+                        </small>
+                      </div>
+                      <div className="email-account-actions">
+                        {account.connected ? (
+                          <button
+                            type="button"
+                            className="text-action"
+                            disabled={busy}
+                            onClick={() => void disconnectEmailAccount(account.provider)}
+                          >
+                            {busy ? "处理中…" : "断开"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="agent-chip"
+                            disabled={busy}
+                            onClick={() => void connectEmailAccount(account.provider)}
+                          >
+                            {busy ? "打开中…" : `连接 ${label}`}
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              {emailNotice ? <p className="email-account-note">{emailNotice}</p> : null}
+            </section>
+          ) : null}
+
           <section className="action-section" id="task-panel" aria-label="Task Center">
             <div className="action-section-title">
               <h3>进行中的任务</h3>
@@ -2195,10 +2602,16 @@ export function App() {
                     <div className="task-heading">
                       <span className="task-icon"><Icon name="tasks" size={18} /></span>
                       <div>
+                        {task.goal ? <p className="terminal-task-goal">{task.goal}</p> : null}
                         <strong data-testid="phase9b-terminal-task-id">{task.taskId}</strong>
                         <small data-testid="phase9b-terminal-task-status">{task.status}</small>
                       </div>
                     </div>
+                    {task.resultSummary ? (
+                      <p className="task-summary">{task.resultSummary}</p>
+                    ) : task.errorMessage ? (
+                      <p className="task-summary">{task.errorMessage}</p>
+                    ) : null}
                   </article>
                 ))}
               </div>

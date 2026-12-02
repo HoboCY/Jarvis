@@ -123,6 +123,29 @@ public sealed class Message
         };
     }
 
+    public static Message CreateAssistantTextMessage(
+        Guid id,
+        Guid conversationId,
+        string text,
+        long sequence,
+        long nowMs,
+        string? clientRequestId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+
+        return new Message(
+            id,
+            conversationId,
+            MessageRole.Assistant,
+            null,
+            MessageOutputModality.Text,
+            text.Trim(),
+            null,
+            string.IsNullOrWhiteSpace(clientRequestId) ? null : clientRequestId.Trim(),
+            sequence,
+            nowMs);
+    }
+
     public static Message CreateRealtimeMessage(
         Guid id,
         Guid conversationId,

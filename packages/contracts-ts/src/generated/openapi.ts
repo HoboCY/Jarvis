@@ -177,7 +177,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Lists recent conversations owned by the authenticated user. */
+        get: operations["ListConversations"];
         put?: never;
         /** Creates a conversation for the authenticated local user. */
         post: operations["CreateConversation"];
@@ -232,6 +233,23 @@ export interface paths {
         put?: never;
         /** Persists a typed message exactly once for an idempotency key. */
         post: operations["AddTypedConversationMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversationId}/turns/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Executes a voice-independent text agent turn through the backend Microsoft Agent Framework harness. */
+        post: operations["CreateTextAgentTurn"];
         delete?: never;
         options?: never;
         head?: never;
@@ -711,6 +729,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/email/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists Outlook and Gmail connection states for the authenticated user. */
+        get: operations["ListEmailAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/email/oauth/{provider}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Creates a PKCE OAuth authorization URL so the user can connect Outlook or Gmail in their browser. */
+        post: operations["StartEmailOAuth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/email/oauth/{provider}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browser redirect callback that validates one-time PKCE state and persists the encrypted mailbox refresh token. */
+        get: operations["CompleteEmailOAuthCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/email/accounts/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Disconnects an Outlook or Gmail account for the authenticated user. */
+        delete: operations["DisconnectEmailAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -775,6 +861,9 @@ export interface components {
             network: boolean;
             allowedRoots?: null | string[];
         };
+        ConversationListResponse: {
+            items: components["schemas"]["ConversationSummaryItem"][];
+        };
         ConversationResponse: {
             /** Format: uuid */
             id: string;
@@ -790,6 +879,18 @@ export interface components {
         };
         /** @enum {unknown} */
         ConversationStatusValue: "active" | "archived";
+        ConversationSummaryItem: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            status: components["schemas"]["ConversationStatusValue"];
+            /** Format: int64 */
+            lastActivityAtMs: number | string;
+            /** Format: int64 */
+            createdAtMs: number | string;
+            /** Format: int32 */
+            messageCount: number | string;
+        };
         CreateConversationRequest: {
             title: null | string;
         };
@@ -1024,6 +1125,25 @@ export interface components {
             /** Format: int32 */
             onlineDevices: number | string;
         };
+        DisconnectEmailAccountResponse: {
+            provider: components["schemas"]["EmailProviderValue"];
+            disconnected: boolean;
+        };
+        EmailAccountConnectionResponse: {
+            provider: components["schemas"]["EmailProviderValue"];
+            connected: boolean;
+            oAuthReady: boolean;
+            displayAddress: null | string;
+            scopes: null | string;
+            /** Format: int64 */
+            connectedAtMs: null | number | string;
+            detail: null | string;
+        };
+        EmailAccountsListResponse: {
+            accounts: components["schemas"]["EmailAccountConnectionResponse"][];
+        };
+        /** @enum {unknown} */
+        EmailProviderValue: "outlook" | "gmail";
         HealthResponse: {
             status: string;
             healthy: boolean;
@@ -1245,6 +1365,13 @@ export interface components {
         };
         /** @enum {unknown} */
         RealtimeSessionStatusValue: "created" | "connected" | "rotated" | "disconnected" | "failed";
+        StartEmailOAuthResponse: {
+            provider: components["schemas"]["EmailProviderValue"];
+            authorizationUrl: string;
+            state: string;
+            /** Format: int64 */
+            expiresAtMs: number | string;
+        };
         TaskAcceptedResponse: {
             accepted: boolean;
             /** Format: uuid */
@@ -1384,6 +1511,42 @@ export interface components {
             accepted: boolean;
             status: components["schemas"]["TaskStatusValue"];
             executionStatus: components["schemas"]["TaskExecutionStatusValue"];
+        };
+        TextAgentActionResult: {
+            type: string;
+            succeeded: boolean;
+            /** Format: uuid */
+            taskId?: null | string;
+            /** Format: uuid */
+            memoryId?: null | string;
+            detail?: null | string;
+        };
+        TextAgentTurnRequest: {
+            clientRequestId: string;
+            text: string;
+            /** Format: uuid */
+            preferredDeviceId?: null | string;
+            allowedRoots?: null | string[];
+            /** @default false */
+            allowWriteFiles: boolean;
+            /** @default false */
+            allowRunCommands: boolean;
+            /** @default false */
+            allowNetwork: boolean;
+        };
+        TextAgentTurnResponse: {
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            userMessageId: string;
+            /** Format: int64 */
+            userMessageSequence: number | string;
+            /** Format: uuid */
+            assistantMessageId: string;
+            /** Format: int64 */
+            assistantMessageSequence: number | string;
+            assistantText: string;
+            actions: components["schemas"]["TextAgentActionResult"][];
         };
         TypedMessageRequest: {
             clientRequestId: string;
@@ -1815,6 +1978,46 @@ export interface operations {
             };
         };
     };
+    ListConversations: {
+        parameters: {
+            query?: {
+                limit?: number | string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     CreateConversation: {
         parameters: {
             query?: never;
@@ -2015,6 +2218,79 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    CreateTextAgentTurn: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TextAgentTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TextAgentTurnResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3668,6 +3944,155 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ListEmailAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailAccountsListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    StartEmailOAuth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartEmailOAuthResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    CompleteEmailOAuthCallback: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+            };
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    DisconnectEmailAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisconnectEmailAccountResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

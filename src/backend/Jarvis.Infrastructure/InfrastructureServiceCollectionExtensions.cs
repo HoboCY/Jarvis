@@ -1,6 +1,7 @@
 using Jarvis.Application.Conversations;
 using Jarvis.Application.Approvals;
 using Jarvis.Application.Devices;
+using Jarvis.Application.Email;
 using Jarvis.Application.Identity;
 using Jarvis.Application.Memory;
 using Jarvis.Application.Mobile;
@@ -8,8 +9,11 @@ using Jarvis.Application.Notifications;
 using Jarvis.Application.Realtime;
 using Jarvis.Application.Responses;
 using Jarvis.Application.Tasks;
+using Jarvis.Infrastructure.Agent;
+using Jarvis.Infrastructure.Agent.Plugins;
 using Jarvis.Infrastructure.Conversations;
 using Jarvis.Infrastructure.Data;
+using Jarvis.Infrastructure.Email;
 using Jarvis.Infrastructure.Idempotency;
 using Jarvis.Infrastructure.Outbox;
 using Jarvis.Infrastructure.Notifications;
@@ -206,6 +210,39 @@ public static class InfrastructureServiceCollectionExtensions
             services.AddScoped<IResponsesRuntime, OpenAiResponsesRuntime>();
         }
         services.AddScoped<ISummaryProvider, ResponsesSummaryProvider>();
+        services.AddOptions<EmailOptions>()
+            .Bind(configuration.GetSection(EmailOptions.SectionName))
+            .Validate(options => string.IsNullOrWhiteSpace(options.RedirectBaseUrl) || Uri.TryCreate(options.RedirectBaseUrl, UriKind.Absolute, out _), "Email:RedirectBaseUrl must be empty or an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Outlook.GraphBaseUrl, UriKind.Absolute, out _), "Email:Outlook:GraphBaseUrl must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Outlook.AuthorizeEndpointBaseUrl, UriKind.Absolute, out _), "Email:Outlook:AuthorizeEndpointBaseUrl must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Outlook.TokenEndpointBaseUrl, UriKind.Absolute, out _), "Email:Outlook:TokenEndpointBaseUrl must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Gmail.ApiBaseUrl, UriKind.Absolute, out _), "Email:Gmail:ApiBaseUrl must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Gmail.AuthorizeEndpoint, UriKind.Absolute, out _), "Email:Gmail:AuthorizeEndpoint must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Gmail.TokenEndpoint, UriKind.Absolute, out _), "Email:Gmail:TokenEndpoint must be an absolute URI.")
+            .ValidateOnStart();
+        services.AddHttpClient(OAuthAccessTokenCache.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(15))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddHttpClient(OutlookGraphEmailClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddHttpClient(GmailApiEmailClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddSingleton<OAuthAccessTokenCache>();
+        services.AddSingleton<EmailOAuthStateStore>();
+        services.AddScoped<IEmailConnectionStore, EfEmailConnectionStore>();
+        services.AddScoped<IEmailOAuthService, EmailOAuthService>();
+        services.AddScoped<IEmailProviderClient, OutlookGraphEmailClient>();
+        services.AddScoped<IEmailProviderClient, GmailApiEmailClient>();
+        services.AddScoped<EmailToolService>();
+        services.AddSingleton<ITextAgentChatClientFactory, ConfiguredChatClientFactory>();
+        services.AddScoped<IAgentToolPlugin, TaskToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, MemoryToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, EmailTriageToolPlugin>();
+        services.AddScoped<ITextAgentRuntime, JarvisAgentHarness>();
+        services.AddScoped<ITextAgentStore, EfTextAgentStore>();
+        services.AddScoped<TextAgentService>();
         services.AddOptions<SummaryWorkerOptions>()
             .Bind(configuration.GetSection(SummaryWorkerOptions.SectionName))
             .Validate(options => options.PollingIntervalMs is >= 100 and <= 60_000, "SummaryWorker:PollingIntervalMs must be between 100 and 60000.")

@@ -1,0 +1,189 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Jarvis.Application.Conversations;
+using Jarvis.Contracts;
+using Jarvis.Infrastructure.Responses;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Jarvis.Infrastructure.Agent;
+
+/// <summary>
+/// Backend Agent Harness built on Microsoft Agent Framework (<see cref="ChatClientAgent"/> +
+/// <see cref="AIAgentBuilder"/> middleware pipeline). Enforces tool-call budgets, timeout bounds,
+/// sanitized observability, and composable tool plugins per turn.
+/// </summary>
+public sealed partial class JarvisAgentHarness(
+    ITextAgentChatClientFactory chatClientFactory,
+    IEnumerable<IAgentToolPlugin> toolPlugins,
+    IOptions<ResponsesOptions> responsesOptions,
+    ILoggerFactory loggerFactory) : ITextAgentRuntime
+{
+    public const int MaxToolCallsPerTurn = 8;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly IReadOnlyList<IAgentToolPlugin> plugins = toolPlugins.ToArray();
+    private readonly ILogger<JarvisAgentHarness> logger = loggerFactory.CreateLogger<JarvisAgentHarness>();
+
+    public async Task<TextAgentRuntimeResult> RunTurnAsync(
+        TextAgentRuntimeRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var turnContext = new JarvisAgentTurnContext(request);
+        var tools = new List<AITool>();
+        foreach (var plugin in plugins)
+        {
+            tools.AddRange(plugin.CreateTools(turnContext));
+        }
+
+        var chatClient = chatClientFactory.CreateChatClient();
+        var baseAgent = new ChatClientAgent(
+            chatClient,
+            new ChatClientAgentOptions
+            {
+                Name = "jarvis-agent",
+                Description = "Jarvis Control Plane personal task-execution agent.",
+                ChatOptions = new ChatOptions
+                {
+                    Instructions = request.SystemInstructions,
+                    Tools = tools
+                }
+            },
+            loggerFactory);
+
+        // Harness middleware: enforces strict tool-call budget, catches unexpected tool errors
+        // cleanly without leaking secrets/paths, and logs sanitized tool execution telemetry.
+        var harnessAgent = new AIAgentBuilder(baseAgent)
+            .Use(async (agent, invocationContext, next, token) =>
+            {
+                var toolName = invocationContext.Function?.Name ?? "unknown_tool";
+                var count = turnContext.IncrementToolInvocationCount();
+                if (count > MaxToolCallsPerTurn)
+                {
+                    if (logger.IsEnabled(LogLevel.Warning))
+                    {
+                        LogToolBudgetExceeded(logger, toolName, MaxToolCallsPerTurn);
+                    }
+                    turnContext.RecordAction(new TextAgentActionResult(
+                        toolName,
+                        false,
+                        Detail: $"Tool budget exceeded ({MaxToolCallsPerTurn} calls per turn)."));
+                    return JsonSerializer.Serialize(
+                        new { error = $"Tool call budget exceeded ({MaxToolCallsPerTurn} calls per turn). Summarize what you have so far." },
+                        JsonOptions);
+                }
+
+                var started = Stopwatch.GetTimestamp();
+                try
+                {
+                    var result = await next(invocationContext, token);
+                    if (logger.IsEnabled(LogLevel.Information))
+                    {
+                        var elapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1);
+                        LogToolCompleted(logger, toolName, elapsedMs, count, MaxToolCallsPerTurn);
+                    }
+                    return result;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    var exceptionType = exception.GetType().Name;
+                    if (logger.IsEnabled(LogLevel.Warning))
+                    {
+                        var elapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1);
+                        LogToolFailed(logger, toolName, exceptionType, elapsedMs);
+                    }
+                    turnContext.RecordAction(new TextAgentActionResult(
+                        toolName,
+                        false,
+                        Detail: $"Tool execution failed ({exceptionType})."));
+                    return JsonSerializer.Serialize(
+                        new { error = $"Tool '{toolName}' could not complete ({exceptionType})." },
+                        JsonOptions);
+                }
+            })
+            .Build();
+
+        var messages = BuildInputMessages(request);
+        var timeoutSeconds = Math.Clamp(responsesOptions.Value.TimeoutSeconds, 5, 600);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+        try
+        {
+            var response = await harnessAgent.RunAsync(messages, cancellationToken: timeoutCts.Token);
+            var text = response.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return new TextAgentRuntimeResult(
+                    Succeeded: false,
+                    AssistantText: string.Empty,
+                    Actions: turnContext.SnapshotActions(),
+                    ErrorCode: "agent_empty_response",
+                    ErrorMessage: "The backend agent did not return a text response.");
+            }
+
+            return new TextAgentRuntimeResult(
+                Succeeded: true,
+                AssistantText: text,
+                Actions: turnContext.SnapshotActions());
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new TextAgentRuntimeResult(
+                Succeeded: false,
+                AssistantText: string.Empty,
+                Actions: turnContext.SnapshotActions(),
+                ErrorCode: "agent_timeout",
+                ErrorMessage: "The backend agent timed out while completing the turn.");
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogAgentRunFailed(logger, exception.GetType().Name);
+            return new TextAgentRuntimeResult(
+                Succeeded: false,
+                AssistantText: string.Empty,
+                Actions: turnContext.SnapshotActions(),
+                ErrorCode: "agent_provider_error",
+                ErrorMessage: "The configured model provider failed to complete the agent turn.");
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "JarvisAgentHarness rejected tool {ToolName}: exceeded per-turn tool budget ({Budget}).")]
+    private static partial void LogToolBudgetExceeded(ILogger logger, string toolName, int budget);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "JarvisAgentHarness tool {ToolName} completed in {ElapsedMs}ms (call {CallNumber}/{MaxCalls}).")]
+    private static partial void LogToolCompleted(ILogger logger, string toolName, double elapsedMs, int callNumber, int maxCalls);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "JarvisAgentHarness tool {ToolName} threw {ExceptionType} after {ElapsedMs}ms.")]
+    private static partial void LogToolFailed(ILogger logger, string toolName, string exceptionType, double elapsedMs);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "JarvisAgentHarness run failed with {ExceptionType}.")]
+    private static partial void LogAgentRunFailed(ILogger logger, string exceptionType);
+
+    private static List<ChatMessage> BuildInputMessages(TextAgentRuntimeRequest request)
+    {
+        var messages = new List<ChatMessage>(request.HistoryMessages.Count + 1);
+        foreach (var history in request.HistoryMessages)
+        {
+            if (string.IsNullOrWhiteSpace(history.Text))
+            {
+                continue;
+            }
+
+            var role = string.Equals(history.Role, "Assistant", StringComparison.OrdinalIgnoreCase)
+                ? ChatRole.Assistant
+                : ChatRole.User;
+            messages.Add(new ChatMessage(role, history.Text));
+        }
+
+        messages.Add(new ChatMessage(ChatRole.User, request.UserText));
+        return messages;
+    }
+}

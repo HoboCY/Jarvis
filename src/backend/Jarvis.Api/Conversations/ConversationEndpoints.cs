@@ -20,6 +20,13 @@ public static class ConversationEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
+        group.MapGet("", ListAsync)
+            .WithName("ListConversations")
+            .WithSummary("Lists recent conversations owned by the authenticated user.")
+            .Produces<ConversationListResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
+
         group.MapGet("/{conversationId:guid}", GetAsync)
             .WithName("GetConversation")
             .WithSummary("Returns an owned conversation and its recent messages.")
@@ -43,6 +50,16 @@ public static class ConversationEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
+
+        group.MapPost("/{conversationId:guid}/turns/text", ExecuteTextAgentTurnAsync)
+            .WithName("CreateTextAgentTurn")
+            .WithSummary("Executes a voice-independent text agent turn through the backend Microsoft Agent Framework harness.")
+            .Produces<TextAgentTurnResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status502BadGateway);
 
         return endpoints;
     }
@@ -153,6 +170,52 @@ public static class ConversationEndpoints
             ConversationOperationStatus.NotFound => Problem(StatusCodes.Status404NotFound, "Conversation not found", "The conversation does not exist or is not owned by this user."),
             ConversationOperationStatus.Conflict => Problem(StatusCodes.Status409Conflict, "Idempotency conflict", result.Detail),
             _ => Problem(StatusCodes.Status500InternalServerError, "Unexpected result", "The message could not be persisted.")
+        };
+    }
+
+    private static async Task<IResult> ListAsync(
+        int? limit,
+        HttpContext httpContext,
+        ConversationService service,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        var result = await service.ListAsync(userId, limit ?? 20, cancellationToken);
+        return result.Status == ConversationOperationStatus.Succeeded
+            ? TypedResults.Ok(result.Value)
+            : Problem(StatusCodes.Status400BadRequest, "Invalid request", result.Detail);
+    }
+
+    private static async Task<IResult> ExecuteTextAgentTurnAsync(
+        Guid conversationId,
+        HttpContext httpContext,
+        TextAgentService service,
+        TextAgentTurnRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        var result = await service.ExecuteTurnAsync(
+            userId,
+            conversationId,
+            httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault(),
+            request,
+            cancellationToken);
+        return result.Status switch
+        {
+            TextAgentTurnStatus.Succeeded or TextAgentTurnStatus.Replayed => TypedResults.Ok(result.Value),
+            TextAgentTurnStatus.Invalid => Problem(StatusCodes.Status400BadRequest, "Invalid request", result.Detail),
+            TextAgentTurnStatus.NotFound => Problem(StatusCodes.Status404NotFound, "Conversation not found", "The conversation does not exist or is not owned by this user."),
+            TextAgentTurnStatus.Conflict => Problem(StatusCodes.Status409Conflict, "Idempotency conflict", result.Detail),
+            TextAgentTurnStatus.ProviderFailed => Problem(StatusCodes.Status502BadGateway, "Agent provider error", result.Detail),
+            _ => Problem(StatusCodes.Status500InternalServerError, "Unexpected result", "The text agent turn could not be completed.")
         };
     }
 

@@ -153,6 +153,44 @@ public sealed class EfConversationStore(
         return ToConversationResponse(conversation, messages, messageCount);
     }
 
+    public async Task<ConversationListResponse> ListAsync(
+        Guid userId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var conversations = await db.Conversations
+            .AsNoTracking()
+            .Where(item => item.UserId == userId)
+            .OrderByDescending(item => item.LastActivityAtMs)
+            .ThenByDescending(item => item.CreatedAtMs)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+
+        if (conversations.Count == 0)
+        {
+            return new ConversationListResponse(Array.Empty<ConversationSummaryItem>());
+        }
+
+        var ids = conversations.Select(item => item.Id).ToArray();
+        var counts = await db.Messages
+            .AsNoTracking()
+            .Where(message => ids.Contains(message.ConversationId))
+            .GroupBy(message => message.ConversationId)
+            .Select(group => new { ConversationId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(item => item.ConversationId, item => item.Count, cancellationToken);
+
+        var items = conversations
+            .Select(item => new ConversationSummaryItem(
+                item.Id,
+                item.Title,
+                ToContractStatus(item.Status),
+                item.LastActivityAtMs,
+                item.CreatedAtMs,
+                counts.GetValueOrDefault(item.Id, 0)))
+            .ToArray();
+        return new ConversationListResponse(items);
+    }
+
     public async Task<MessagePageResponse?> GetMessagesAsync(
         Guid userId,
         Guid conversationId,

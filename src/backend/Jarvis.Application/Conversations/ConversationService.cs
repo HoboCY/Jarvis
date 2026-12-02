@@ -76,6 +76,20 @@ public sealed class ConversationService(IConversationStore store)
             : new(ConversationOperationStatus.Succeeded, response);
     }
 
+    public async Task<ConversationOperation<ConversationListResponse>> ListAsync(
+        Guid userId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        if (limit is < 1 or > 50)
+        {
+            return Invalid<ConversationListResponse>("The limit must be between 1 and 50.");
+        }
+
+        var response = await store.ListAsync(userId, limit, cancellationToken);
+        return new(ConversationOperationStatus.Succeeded, response);
+    }
+
     public async Task<ConversationOperation<MessagePageResponse>> GetMessagesAsync(
         Guid userId,
         Guid conversationId,

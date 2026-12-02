@@ -1,6 +1,7 @@
 using Jarvis.Domain.Conversations;
 using Jarvis.Domain.Approvals;
 using Jarvis.Domain.Devices;
+using Jarvis.Domain.Email;
 using Jarvis.Domain.Idempotency;
 using Jarvis.Domain.Identity;
 using Jarvis.Domain.Outbox;
@@ -48,6 +49,8 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
     public DbSet<MobilePairing> MobilePairings => Set<MobilePairing>();
 
     public DbSet<MobileSession> MobileSessions => Set<MobileSession>();
+
+    public DbSet<EmailConnection> EmailConnections => Set<EmailConnection>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -394,6 +397,23 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
                 .HasForeignKey(session => session.DeviceId)
                 .OnDelete(DeleteBehavior.Cascade);
             ConfigureVersion(entity.Property(session => session.Version));
+        });
+
+        modelBuilder.Entity<EmailConnection>(entity =>
+        {
+            entity.ToTable("EmailConnections");
+            entity.HasKey(connection => connection.Id);
+            entity.Property(connection => connection.Provider).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(connection => connection.DisplayAddress).HasMaxLength(320).IsRequired();
+            entity.Property(connection => connection.ProtectedRefreshToken).HasMaxLength(16_384).IsRequired();
+            entity.Property(connection => connection.Scopes).HasMaxLength(1_000).IsRequired();
+            entity.Property(connection => connection.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.HasIndex(connection => new { connection.UserId, connection.Provider }).IsUnique();
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(connection => connection.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(connection => connection.Version));
         });
     }
 

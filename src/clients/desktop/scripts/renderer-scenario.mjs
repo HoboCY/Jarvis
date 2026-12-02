@@ -727,6 +727,12 @@ function registerScenarioIpc() {
     };
   });
   registerHandler("backend:addTypedMessage", () => ({ accepted: true }));
+  registerHandler("backend:listConversations", () => ({ items: [] }));
+  registerHandler("backend:listEmailAccounts", () => ({ accounts: [] }));
+  registerHandler("backend:connectEmailAccount", () => ({ opened: true, provider: "outlook" }));
+  registerHandler("backend:disconnectEmailAccount", () => ({ provider: "outlook", disconnected: true }));
+  registerHandler("backend:sendTextTurn", () => ({ accepted: true }));
+  registerHandler("desktop:selectWorkspaceDirectory", () => ({ canceled: true }));
   registerHandler("backend:realtimeConnected", () => ({ accepted: true }));
   registerHandler("backend:realtimeEnded", () => ({ accepted: true }));
   registerHandler("backend:ingestRealtimeEvents", () => ({ accepted: true }));

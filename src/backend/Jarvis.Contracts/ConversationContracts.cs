@@ -68,6 +68,17 @@ public enum RealtimeEventStatusValue
 
 public sealed record CreateConversationRequest(string? Title);
 
+public sealed record ConversationSummaryItem(
+    Guid Id,
+    string Title,
+    ConversationStatusValue Status,
+    long LastActivityAtMs,
+    long CreatedAtMs,
+    int MessageCount);
+
+public sealed record ConversationListResponse(
+    IReadOnlyList<ConversationSummaryItem> Items);
+
 public sealed record ConversationResponse(
     Guid Id,
     string Title,
@@ -106,6 +117,31 @@ public sealed record TypedMessageResponse(
     Guid MessageId,
     long Sequence,
     bool Accepted);
+
+public sealed record TextAgentTurnRequest(
+    string ClientRequestId,
+    string Text,
+    Guid? PreferredDeviceId = null,
+    IReadOnlyList<string>? AllowedRoots = null,
+    bool AllowWriteFiles = false,
+    bool AllowRunCommands = false,
+    bool AllowNetwork = false);
+
+public sealed record TextAgentActionResult(
+    string Type,
+    bool Succeeded,
+    Guid? TaskId = null,
+    Guid? MemoryId = null,
+    string? Detail = null);
+
+public sealed record TextAgentTurnResponse(
+    Guid ConversationId,
+    Guid UserMessageId,
+    long UserMessageSequence,
+    Guid AssistantMessageId,
+    long AssistantMessageSequence,
+    string AssistantText,
+    IReadOnlyList<TextAgentActionResult> Actions);
 
 public sealed record RealtimeClientSecretRequest(
     Guid ConversationId,

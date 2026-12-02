@@ -5,6 +5,7 @@ import { ensureConversation } from "./conversation-flow.js";
 import { DesktopActionRunner } from "./control-panel.js";
 import {
   canSendRealtimeText,
+  canSendTextMessage,
   RealtimeAutoConnectGate,
   RealtimeConnectGate
 } from "./realtime-connect-flow.js";
@@ -152,6 +153,15 @@ test("typed Realtime input is accepted only by one fully connected session", () 
   assert.equal(canSendRealtimeText("degraded", false), false);
   assert.equal(canSendRealtimeText("connected", true), false);
   assert.equal(canSendRealtimeText("connected", false), true);
+});
+
+test("Text-First Agent mode allows sending text without connecting Realtime voice", () => {
+  assert.equal(canSendTextMessage(false, "disconnected", false, false, true), false);
+  assert.equal(canSendTextMessage(true, "disconnected", false, false, true), true);
+  assert.equal(canSendTextMessage(true, "degraded", false, false, true), true);
+  assert.equal(canSendTextMessage(true, "disconnected", false, true, true), false);
+  assert.equal(canSendTextMessage(true, "disconnected", false, false, false), false);
+  assert.equal(canSendTextMessage(true, "connected", false, false, false), true);
 });
 
 test("maps full backend task responses to the strict Realtime status contract", () => {

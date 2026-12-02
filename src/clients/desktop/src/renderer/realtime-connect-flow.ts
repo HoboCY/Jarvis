@@ -87,3 +87,19 @@ export function canSendRealtimeText(
 ): boolean {
   return status === "connected" && !connectInFlight;
 }
+
+export function canSendTextMessage(
+  hasConversation: boolean,
+  realtimeStatus: DesktopRealtimeStatus,
+  realtimeConnectInFlight: boolean,
+  textTurnInFlight: boolean,
+  hasBackendTextTurn: boolean
+): boolean {
+  if (!hasConversation || textTurnInFlight) {
+    return false;
+  }
+  if (canSendRealtimeText(realtimeStatus, realtimeConnectInFlight)) {
+    return true;
+  }
+  return hasBackendTextTurn;
+}
