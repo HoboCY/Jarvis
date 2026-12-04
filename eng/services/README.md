@@ -8,7 +8,7 @@ only secrets and developer-specific values there; non-secret defaults live in
 
 ```sh
 dotnet user-secrets set --project src/backend/Jarvis.Api "Authentication:BearerToken" "<random-token-at-least-32-characters>"
-dotnet user-secrets set --project src/backend/Jarvis.Api "OpenAI:ApiKey" "<openai-or-azure-openai-api-key>"
+dotnet user-secrets set --project src/backend/Jarvis.Api "OpenAI:ApiKey" "<openai-api-key>"
 dotnet user-secrets set --project src/backend/Jarvis.Api "OpenAI:RealtimeModel" "<enabled-realtime-model>"
 dotnet user-secrets set --project src/backend/Jarvis.Api "OpenAI:SafetyIdentifierSalt" "<random-local-salt>"
 dotnet user-secrets set --project src/backend/Jarvis.Api "DeepSeek:ApiKey" "<deepseek-api-key>"

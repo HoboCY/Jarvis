@@ -107,7 +107,7 @@ public sealed class OpenAiResponsesClientFactory(
         var settings = options.Value;
         var clientOptions = new ResponsesClientOptions
         {
-            Endpoint = new Uri(settings.BaseUrl, UriKind.Absolute)
+            Endpoint = NormalizeOpenAiEndpoint(settings.BaseUrl)
         };
         if (httpClient is not null)
         {
@@ -115,6 +115,18 @@ public sealed class OpenAiResponsesClientFactory(
         }
 
         return new ResponsesClient(new ApiKeyCredential(settings.ApiKey), clientOptions);
+    }
+
+    public static Uri NormalizeOpenAiEndpoint(string rawBaseUrl)
+    {
+        var uri = new Uri(rawBaseUrl, UriKind.Absolute);
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (string.IsNullOrEmpty(path))
+        {
+            return new Uri(uri, "/v1/");
+        }
+
+        return uri;
     }
 
     public void Dispose() => httpClient?.Dispose();

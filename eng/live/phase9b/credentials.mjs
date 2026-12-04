@@ -8,7 +8,6 @@ import {
   DEFAULT_REALTIME_VOICE,
   isAllowedDeepSeekEndpoint,
   isAllowedOpenAiEndpoint,
-  isAzureHost,
   validateModelId
 } from "./provider-policy.mjs";
 
@@ -16,7 +15,6 @@ const USER_SECRETS_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PROVIDER_FIELDS = Object.freeze({
   OpenAI: [
     "ApiKey",
-    "AuthenticationMode",
     "BaseUrl",
     "RealtimeModel",
     "RealtimeVoice"
@@ -151,14 +149,10 @@ export function buildProviderConfig(values) {
   const provider = values["Responses:Provider"];
   const openAiBaseUrl = values["OpenAI:BaseUrl"] ?? DEFAULT_OPENAI_BASE_URL;
   const deepSeekBaseUrl = values["DeepSeek:BaseUrl"] ?? DEFAULT_DEEPSEEK_BASE_URL;
-  const openAiHost = safeHostname(openAiBaseUrl);
-  const authenticationMode = values["OpenAI:AuthenticationMode"]
-    ?? (openAiHost !== null && isAzureHost(openAiHost) ? "ApiKey" : "Bearer");
 
   return {
     openAi: {
       apiKey: values["OpenAI:ApiKey"],
-      authenticationMode,
       baseUrl: canonicalEndpoint(openAiBaseUrl) ?? openAiBaseUrl,
       realtimeModel: values["OpenAI:RealtimeModel"],
       realtimeVoice: values["OpenAI:RealtimeVoice"] ?? DEFAULT_REALTIME_VOICE,
@@ -187,12 +181,6 @@ export function validateProviderConfig(config) {
   }
   if (!isAllowedOpenAiEndpoint(openAi?.baseUrl)) {
     errors.push("INVALID_OPENAI_ENDPOINT");
-  }
-  if (openAi?.authenticationMode !== "ApiKey" && openAi?.authenticationMode !== "Bearer") {
-    errors.push("INVALID_OPENAI_AUTH_MODE");
-  }
-  if (isAzureHost(safeHostname(openAi?.baseUrl)) && openAi?.authenticationMode !== "ApiKey") {
-    errors.push("AZURE_REQUIRES_API_KEY_AUTH");
   }
   if (!hasSecret(openAi?.realtimeModel)) {
     errors.push("MISSING_REALTIME_MODEL");
@@ -290,17 +278,6 @@ function hasControlCharacters(value) {
     }
   }
   return false;
-}
-
-function safeHostname(value) {
-  if (typeof value !== "string") {
-    return null;
-  }
-  try {
-    return new URL(value).hostname;
-  } catch {
-    return null;
-  }
 }
 
 function isMissingFile(error) {

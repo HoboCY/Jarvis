@@ -97,7 +97,7 @@ const EVIDENCE_ERROR_REMAP = Object.freeze({
 });
 const DEFAULT_PROVIDER_METADATA = Object.freeze({
   electronVersion: desktopPackage.devDependencies.electron,
-  realtimeProvider: "AzureOpenAI",
+  realtimeProvider: "OpenAI",
   realtimeModel: "gpt-realtime-2.1-mini",
   realtimeVoice: "alloy",
   responsesProvider: "DeepSeek",

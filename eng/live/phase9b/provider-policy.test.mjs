@@ -12,10 +12,12 @@ import {
 
 test("provider endpoint policy accepts official HTTPS hosts only", () => {
   assert.equal(isAllowedOpenAiEndpoint("https://api.openai.com/"), true);
-  assert.equal(isAllowedOpenAiEndpoint("https://westus.openai.azure.com/openai/v1"), true);
-  assert.equal(isAllowedOpenAiEndpoint("https://resource.cognitiveservices.azure.com/openai/v1"), true);
-  assert.equal(isAllowedOpenAiEndpoint("https://westus.openai.azure.com.evil.example/"), false);
-  assert.equal(isAllowedOpenAiEndpoint("http://westus.openai.azure.com/openai/v1"), false);
+  assert.equal(isAllowedOpenAiEndpoint("https://api.openai.com/v1"), true);
+  assert.equal(isAllowedOpenAiEndpoint("https://api.openai.com/v1/"), true);
+  assert.equal(isAllowedOpenAiEndpoint("https://westus.openai.azure.com/openai/v1"), false);
+  assert.equal(isAllowedOpenAiEndpoint("https://resource.cognitiveservices.azure.com/openai/v1"), false);
+  assert.equal(isAllowedOpenAiEndpoint("https://api.openai.com/other"), false);
+  assert.equal(isAllowedOpenAiEndpoint("http://api.openai.com/"), false);
   assert.equal(isAllowedOpenAiEndpoint("https://api.openai.test/"), false);
   assert.equal(isAllowedDeepSeekEndpoint("https://api.deepseek.com/"), true);
   assert.equal(isAllowedDeepSeekEndpoint("https://api.deepseek.com/v1"), false);
@@ -48,7 +50,6 @@ test("invalid provider endpoint is blocked without substitution", () => {
   const config = buildProviderConfig({
     "OpenAI:ApiKey": "openai-key",
     "OpenAI:BaseUrl": "https://attacker.example/",
-    "OpenAI:AuthenticationMode": "ApiKey",
     "OpenAI:RealtimeModel": "gpt-realtime-2.1-mini",
     "OpenAI:RealtimeVoice": "alloy",
     "Responses:Provider": "DeepSeek",
@@ -62,17 +63,18 @@ test("invalid provider endpoint is blocked without substitution", () => {
   assert.ok(validateProviderConfig(config).includes("INVALID_OPENAI_ENDPOINT"));
 });
 
-test("provider authentication mode is explicit and bounded", () => {
+test("Azure OpenAI endpoints are blocked by official OpenAI endpoint policy", () => {
   const config = buildProviderConfig({
     "OpenAI:ApiKey": "openai-key",
-    "OpenAI:AuthenticationMode": "Basic",
+    "OpenAI:BaseUrl": "https://resource.openai.azure.com/openai/v1",
     "OpenAI:RealtimeModel": "gpt-realtime-2.1-mini",
     "OpenAI:RealtimeVoice": "alloy",
     "Responses:Provider": "DeepSeek",
     "Responses:Model": "deepseek-v4-flash",
     "Responses:SummarizerModel": "deepseek-v4-flash",
-    "DeepSeek:ApiKey": "deepseek-key"
+    "DeepSeek:ApiKey": "deepseek-key",
+    "DeepSeek:BaseUrl": "https://api.deepseek.com/"
   });
 
-  assert.ok(validateProviderConfig(config).includes("INVALID_OPENAI_AUTH_MODE"));
+  assert.ok(validateProviderConfig(config).includes("INVALID_OPENAI_ENDPOINT"));
 });

@@ -40,9 +40,8 @@ function runInteractiveCli(options = {}) {
 
 const fixtureProvider = {
   openAi: {
-    apiKey: "azure-fixture-api-key",
-    authenticationMode: "ApiKey",
-    baseUrl: "https://fixture-resource.openai.azure.com/openai/v1",
+    apiKey: "openai-fixture-api-key",
+    baseUrl: "https://api.openai.com/",
     realtimeModel: "gpt-realtime-2.1-mini",
     realtimeVoice: "alloy",
     safetyIdentifierSalt: "fixture-salt"

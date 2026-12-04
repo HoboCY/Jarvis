@@ -28,7 +28,6 @@ public sealed class RealtimeClientSecretProviderTests
         var options = Options.Create(new OpenAiRealtimeOptions
         {
             ApiKey = "server-key-placeholder",
-            AuthenticationMode = "Bearer",
             BaseUrl = "https://api.openai.test/",
             RealtimeModel = "gpt-4o-realtime-preview",
             RealtimeVoice = "alloy",
@@ -116,19 +115,18 @@ public sealed class RealtimeClientSecretProviderTests
     }
 
     [Fact]
-    public async Task PreservesAzureOpenAiV1PrefixAndUsesApiKeyAuthentication()
+    public async Task NormalizesOfficialOpenAiV1BaseUrlAndAlwaysUsesBearerAuthentication()
     {
         var handler = new RecordingHandler();
         using var httpClient = new HttpClient(handler)
         {
-            BaseAddress = new Uri("https://example.openai.azure.com/openai/v1")
+            BaseAddress = new Uri("https://api.openai.com/v1")
         };
         var options = Options.Create(new OpenAiRealtimeOptions
         {
-            ApiKey = "azure-key-placeholder",
-            AuthenticationMode = "ApiKey",
-            BaseUrl = "https://example.openai.azure.com/openai/v1",
-            RealtimeModel = "realtime-deployment",
+            ApiKey = "openai-key-placeholder",
+            BaseUrl = "https://api.openai.com/v1",
+            RealtimeModel = "gpt-realtime-2.1-mini",
             RealtimeVoice = "alloy",
             AllowedVoices = ["alloy"],
             SafetyIdentifierSalt = "test-salt",
@@ -145,13 +143,19 @@ public sealed class RealtimeClientSecretProviderTests
                 null),
             CancellationToken.None);
 
-        Assert.Null(handler.Authorization);
-        Assert.Equal("azure-key-placeholder", handler.ApiKey);
-        Assert.Equal("/openai/v1/realtime/client_secrets", handler.Path);
-        Assert.Equal("https://example.openai.azure.com/openai/v1/realtime/calls", result.WebRtcUrl);
+        Assert.Equal("Bearer openai-key-placeholder", handler.Authorization);
+        Assert.Null(handler.ApiKey);
+        Assert.Equal("/v1/realtime/client_secrets", handler.Path);
+        Assert.Equal("https://api.openai.com/v1/realtime/calls", result.WebRtcUrl);
         Assert.NotNull(handler.Body);
         using var body = JsonDocument.Parse(handler.Body!);
-        Assert.False(body.RootElement.GetProperty("session").TryGetProperty("tracing", out _));
+        var safety = body.RootElement
+            .GetProperty("session")
+            .GetProperty("tracing")
+            .GetProperty("metadata")
+            .GetProperty("safety_identifier")
+            .GetString();
+        Assert.False(string.IsNullOrWhiteSpace(safety));
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

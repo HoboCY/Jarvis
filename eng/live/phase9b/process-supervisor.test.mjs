@@ -53,7 +53,7 @@ test("live child receives only the explicit nonsecret control environment", asyn
   const supervisor = new ProcessSupervisor({ timeoutMs: 1_000 });
   const environment = {
     JARVIS_PHASE9B_ADMISSION_DESCRIPTOR: "/private/run/admission.json",
-    JARVIS_PHASE9B_REALTIME_CALL_URL: "https://fixture.openai.azure.com/openai/v1/realtime/calls",
+    JARVIS_PHASE9B_REALTIME_CALL_URL: "https://api.openai.com/v1/realtime/calls",
     JARVIS_PHASE9B_FORGED_CONTROL: "must-not-pass",
     OPENAI_API_KEY: blockedEnvironmentFixture,
     DEEPSEEK_API_KEY: "provider-key-must-not-pass",

@@ -70,13 +70,13 @@ function invokeHeaders(
   return new Promise(resolve => listener(details, resolve));
 }
 
-test("live Realtime gate filters the exact Azure call and reserves both budgets", async () => {
+test("live Realtime gate filters the exact OpenAI call and reserves both budgets", async () => {
   const requests: Array<{ kind: string; logicalId: string; requestKey: string }> = [];
   const reserve: Phase9bBudgetReservationClient = async (kind, logicalId, requestKey) => {
     requests.push({ kind, logicalId, requestKey });
   };
   const current = session();
-  const trustedEndpoint = "https://resource.openai.azure.com/openai/v1/realtime/calls";
+  const trustedEndpoint = "https://api.openai.com/v1/realtime/calls";
   createPhase9bRealtimeRequestGate(reserve, trustedEndpoint).attach(current.surface);
   const listener = current.listener();
 
@@ -86,11 +86,11 @@ test("live Realtime gate filters the exact Azure call and reserves both budgets"
   }), { cancel: true });
   assert.deepEqual(await invoke(listener, {
     method: "POST",
-    url: "https://openai.azure.com/openai/v1/realtime/calls"
+    url: "https://openai.com/v1/realtime/calls"
   }), {});
   assert.deepEqual(await invoke(listener, {
     method: "POST",
-    url: "https://resource.openai.azure.com:8443/openai/v1/realtime/calls"
+    url: "https://api.openai.com:8443/v1/realtime/calls"
   }), {});
   assert.deepEqual(await invoke(listener, {
     method: "POST",
@@ -114,8 +114,8 @@ test("live Realtime gate filters the exact Azure call and reserves both budgets"
   assert.equal(requests[0]!.logicalId, requests[1]!.logicalId);
   assert.notEqual(requests[0]!.logicalId, requests[2]!.logicalId);
   assert.notEqual(requests[0]!.requestKey, requests[1]!.requestKey);
-  assert.deepEqual(current.urls(), ["https://resource.openai.azure.com/*"]);
-  assert.deepEqual(current.headersUrls(), ["https://resource.openai.azure.com/*"]);
+  assert.deepEqual(current.urls(), ["https://api.openai.com/*"]);
+  assert.deepEqual(current.headersUrls(), ["https://api.openai.com/*"]);
   assert.deepEqual(await invokeHeaders(current.headersListener(), {
     url: trustedEndpoint,
     statusCode: 200
@@ -125,33 +125,43 @@ test("live Realtime gate filters the exact Azure call and reserves both budgets"
     statusCode: 302
   }), { cancel: true });
   assert.deepEqual(await invokeHeaders(current.headersListener(), {
-    url: "https://resource.openai.azure.com/redirected",
+    url: "https://api.openai.com/redirected",
     statusCode: 302
   }), { cancel: true });
 });
 
-test("a denied reservation cancels the browser request before it reaches Azure", async () => {
+test("a denied reservation cancels the browser request before it reaches OpenAI", async () => {
   const requests: string[] = [];
   const current = session();
   createPhase9bRealtimeRequestGate(async kind => {
     requests.push(kind);
     throw new Error("fixture rejection");
-  }, "https://resource.openai.azure.com/openai/v1/realtime/calls").attach(current.surface);
+  }, "https://api.openai.com/v1/realtime/calls").attach(current.surface);
 
   const result = await invoke(current.listener(), {
     method: "POST",
-    url: "https://resource.openai.azure.com/openai/v1/realtime/calls"
+    url: "https://api.openai.com/v1/realtime/calls"
   });
 
   assert.deepEqual(result, { cancel: true });
   assert.deepEqual(requests, ["providerRequests"]);
 });
 
+test("live Realtime gate rejects Azure OpenAI endpoints", () => {
+  assert.throws(
+    () => createPhase9bRealtimeRequestGate(
+      async () => {},
+      "https://resource.openai.azure.com/openai/v1/realtime/calls"
+    ),
+    /Phase9B live budget admission failed/
+  );
+});
+
 test("the live budget exposes the bounded delegation reservation to Main IPC", async () => {
   const reservations: Array<{ kind: string; logicalId: string; requestKey: string }> = [];
   const gate = createPhase9bRealtimeRequestGate(async (kind, logicalId, requestKey) => {
     reservations.push({ kind, logicalId, requestKey });
-  }, "https://resource.openai.azure.com/openai/v1/realtime/calls");
+  }, "https://api.openai.com/v1/realtime/calls");
   const logicalId = "018f6f22-6c48-7c44-a3f5-1ef2f1d7e9b0";
 
   await gate.reserve("delegationAttempts", logicalId, `desktop-delegation:${logicalId}`);

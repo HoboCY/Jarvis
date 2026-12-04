@@ -30,7 +30,7 @@ function validEvidence(overrides = {}) {
     toolchain: { node: "24.19.0", pnpm: "10.24.0", dotnet: "10.0.100", codex: "0.154.0" },
     provider: {
       electronVersion: "44.9.1",
-      realtimeProvider: "AzureOpenAI",
+      realtimeProvider: "OpenAI",
       realtimeModel: "gpt-realtime-2.1-mini",
       realtimeVoice: "alloy",
       responsesProvider: "DeepSeek",
@@ -63,6 +63,16 @@ test("evidence retains only bounded hashes and rejects raw secrets or unknown fi
   assert.doesNotThrow(() => validateEvidence(evidence));
   assert.equal(JSON.stringify(evidence).includes("api-key"), false);
 
+  assert.throws(
+    () => validateEvidence({
+      ...evidence,
+      provider: {
+        ...evidence.provider,
+        realtimeProvider: "AzureOpenAI"
+      }
+    }),
+    (error) => error.code === "INVALID_EVIDENCE"
+  );
   assert.throws(
     () => validateEvidence({ ...evidence, unexpected: true }),
     (error) => error.code === "INVALID_EVIDENCE"
