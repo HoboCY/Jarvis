@@ -521,7 +521,7 @@ function registerHandler(channel, handler) {
   registeredChannels.add(channel);
 }
 
-function registerScenarioIpc() {
+function registerScenarioIpc(selectionReadAllowed) {
   registerHandler("app:getVersion", () => "scenario");
   registerHandler("backend:getDesktopDevice", () => ({
     deviceId: "scenario-device",
@@ -543,9 +543,7 @@ function registerScenarioIpc() {
   registerHandler("backend:createConversation", () => conversation);
   registerHandler("conversationSelection:get", async () => {
     startupSelectionReads++;
-    if (startupSelectionReads === 1) {
-      await new Promise(resolve => setTimeout(resolve, 80));
-    }
+    await selectionReadAllowed;
     return selectedConversationId
       ? {
         schemaVersion: 1,
@@ -1154,7 +1152,8 @@ async function runScenario() {
   if (resolve(app.getPath("userData")) !== scenarioUserDataPath) {
     throw new Error("Electron did not use the isolated renderer scenario userData path.");
   }
-  registerScenarioIpc();
+  const selectionReadGate = Promise.withResolvers();
+  registerScenarioIpc(selectionReadGate.promise);
   const window = new BrowserWindow({
     show: false,
     width: 1280,
@@ -1211,6 +1210,7 @@ async function runScenario() {
     artifactCount: preSelectionState.artifactCount,
     unscopedTaskRefreshCalls
   };
+  selectionReadGate.resolve();
   await waitForConversationProjection(window);
   await assertShortMessagesOnOppositeSides(window);
   const initial = await evaluate(window, `(() => {
