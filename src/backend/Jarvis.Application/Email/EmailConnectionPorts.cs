@@ -7,6 +7,8 @@ public interface IEmailTokenProtector
     string Protect(string plaintext);
 
     string Unprotect(string ciphertext);
+
+    bool TryUnprotect(string ciphertext, out string plaintext);
 }
 
 public sealed record StoredEmailConnection(

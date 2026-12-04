@@ -114,5 +114,11 @@ public sealed class EmailMonitorApiTests
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);
+
+        public Task<EmailMarkReadResult> MarkMessagesReadAsync(
+            Guid userId,
+            IReadOnlyList<string> messageIds,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new EmailMarkReadResult(EmailProviderKind.Outlook, messageIds.Count, messageIds.Count, Array.Empty<string>()));
     }
 }

@@ -24,6 +24,7 @@ using Jarvis.Infrastructure.Data;
 using Jarvis.Infrastructure.Observability;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.OpenApi;
 
@@ -42,7 +43,8 @@ builder.Services
 builder.Services.AddSingleton<DiagnosticsRegistry>();
 builder.Services.AddScoped<DiagnosticsService>();
 
-builder.Services.AddDataProtection();
+builder.Services.AddDataProtection()
+    .SetApplicationName("Jarvis");
 builder.Services.AddSingleton<IEmailTokenProtector, DataProtectionEmailTokenProtector>();
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi(options =>

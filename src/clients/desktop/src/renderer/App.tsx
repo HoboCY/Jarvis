@@ -25,6 +25,8 @@ import {
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
 import "./app.css";
 import { MarkdownMessage } from "./MarkdownMessage.js";
+
+const UNREAD_EMAIL_TRIAGE_PROMPT = "帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。";
 import {
   formatElapsedSeconds,
   formatMessageTimestamp,
@@ -153,6 +155,7 @@ type DesktopEmailMonitorSettings = {
   intervalMinutes: number;
   maxEmailsPerCheck: number;
   useAiClassification: boolean;
+  autoMarkReadOnList: boolean;
   vipSenders: string[];
   importantKeywords: string[];
   lastCheckedAtMs: number | null;
@@ -1882,6 +1885,7 @@ export function App() {
       intervalMinutes: typeof item.intervalMinutes === "number" ? item.intervalMinutes : 10,
       maxEmailsPerCheck: typeof item.maxEmailsPerCheck === "number" ? item.maxEmailsPerCheck : 15,
       useAiClassification: item.useAiClassification !== false,
+      autoMarkReadOnList: item.autoMarkReadOnList !== false,
       vipSenders,
       importantKeywords,
       lastCheckedAtMs: typeof item.lastCheckedAtMs === "number" ? item.lastCheckedAtMs : null,
@@ -1919,6 +1923,7 @@ export function App() {
         intervalMinutes: patch.intervalMinutes ?? emailMonitor.intervalMinutes,
         maxEmailsPerCheck: patch.maxEmailsPerCheck ?? emailMonitor.maxEmailsPerCheck,
         useAiClassification: patch.useAiClassification ?? emailMonitor.useAiClassification,
+        autoMarkReadOnList: patch.autoMarkReadOnList ?? emailMonitor.autoMarkReadOnList,
         vipSenders: patch.vipSenders ?? emailMonitor.vipSenders,
         importantKeywords: patch.importantKeywords ?? emailMonitor.importantKeywords
       });
@@ -2020,11 +2025,22 @@ export function App() {
     }
   }
 
-  async function sendTyped(): Promise<void> {
-    const text = draft.trim();
-    const activeConversation = conversationRef.current ?? conversation;
-    if (!text || !activeConversation || textTurnInFlight) {
+  async function sendTyped(overrideText?: string): Promise<void> {
+    const isDirectPrompt = typeof overrideText === "string";
+    const text = (isDirectPrompt ? overrideText : draft).trim();
+    if (!text || textTurnInFlight) {
       return;
+    }
+
+    let activeConversation = conversationRef.current ?? conversation;
+    if (!activeConversation) {
+      if (!isDirectPrompt) {
+        return;
+      }
+      activeConversation = await createConversation();
+      if (!activeConversation) {
+        return;
+      }
     }
 
     const activeController = controller.current;
@@ -2044,7 +2060,9 @@ export function App() {
       && activeController
       && activeController.activeConversationId === activeConversation.id
       && ownsActiveConversation()) {
-      setDraft("");
+      if (!isDirectPrompt) {
+        setDraft("");
+      }
 
       const persistTyped = async (persistedText: string): Promise<void> => {
         await window.jarvis.addTypedMessage({
@@ -2092,7 +2110,9 @@ export function App() {
     };
 
     const sentAtMs = Date.now();
-    setDraft("");
+    if (!isDirectPrompt) {
+      setDraft("");
+    }
     setError(undefined);
     setPendingNowMs(sentAtMs);
     setPendingTurn({
@@ -2132,7 +2152,9 @@ export function App() {
     } catch (reason) {
       if (ownsActiveConversation()) {
         setPendingTurn(undefined);
-        setDraft(current => (current.trim().length === 0 ? text : current));
+        if (!isDirectPrompt) {
+          setDraft(current => (current.trim().length === 0 ? text : current));
+        }
         setError(desktopActionMessage(reason));
       }
     } finally {
@@ -2798,7 +2820,7 @@ export function App() {
                         ]}
                         onItemClick={info => {
                           if (info.data.key === "triage-email") {
-                            setDraft("帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。");
+                            void sendTyped(UNREAD_EMAIL_TRIAGE_PROMPT);
                           } else if (info.data.key === "check-email") {
                             setDraft("检查当前 Outlook 和 Gmail 邮箱连接状态");
                           } else {
@@ -2864,7 +2886,14 @@ export function App() {
                       <button
                         type="button"
                         className="toolbar-action"
-                        onClick={() => setDraft("帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。")}
+                        onClick={() => void sendTyped(UNREAD_EMAIL_TRIAGE_PROMPT)}
+                        disabled={!canSendTextMessage(
+                          true,
+                          status,
+                          connectGate.current?.isRunning ?? false,
+                          textTurnInFlight,
+                          typeof window.jarvis.sendTextTurn === "function"
+                        )}
                       >
                         整理未读邮件
                       </button>

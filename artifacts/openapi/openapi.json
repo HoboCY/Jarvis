@@ -5422,6 +5422,10 @@
               "string"
             ],
             "format": "int32"
+          },
+          "autoMarkReadOnList": {
+            "type": "boolean",
+            "default": true
           }
         }
       },
@@ -7310,6 +7314,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "autoMarkReadOnList": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       },

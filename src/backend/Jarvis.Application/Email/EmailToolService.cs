@@ -176,6 +176,98 @@ public sealed partial class EmailToolService(IEnumerable<IEmailProviderClient> p
         return detail is null ? null : SanitizeDetail(detail);
     }
 
+    public async Task<EmailMarkReadResult> MarkEmailsReadAsync(
+        Guid userId,
+        EmailProviderKind providerKind,
+        IReadOnlyList<string> messageIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = (messageIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id) && id.Trim().Length <= MaxMessageIdLength)
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(MaxProposedMessageIds)
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            return new EmailMarkReadResult(providerKind, 0, 0, Array.Empty<string>());
+        }
+
+        var provider = providers.FirstOrDefault(candidate => candidate.Provider == providerKind);
+        if (provider is null)
+        {
+            return new EmailMarkReadResult(
+                providerKind,
+                ids.Length,
+                0,
+                ids,
+                $"No matching email provider plugin is registered for {providerKind}.");
+        }
+
+        var status = await provider.GetStatusAsync(userId, cancellationToken);
+        if (!status.Configured)
+        {
+            return new EmailMarkReadResult(
+                providerKind,
+                ids.Length,
+                0,
+                ids,
+                $"{providerKind} is not connected yet. Connect it from the Desktop or Mobile Email panel.");
+        }
+
+        try
+        {
+            return await provider.MarkMessagesReadAsync(userId, ids, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return new EmailMarkReadResult(
+                providerKind,
+                ids.Length,
+                0,
+                ids,
+                $"Failed to mark messages as read in {providerKind}; check mailbox connection or reconnect.");
+        }
+    }
+
+    public async Task<EmailBatchMarkReadResult> MarkMessagesReadAcrossProvidersAsync(
+        Guid userId,
+        IReadOnlyList<EmailMessageSummary> messages,
+        CancellationToken cancellationToken)
+    {
+        var unreadGroups = (messages ?? Array.Empty<EmailMessageSummary>())
+            .Where(message => !message.IsRead && !string.IsNullOrWhiteSpace(message.MessageId))
+            .GroupBy(message => message.Provider)
+            .ToArray();
+        if (unreadGroups.Length == 0)
+        {
+            return new EmailBatchMarkReadResult(0, 0, Array.Empty<string>());
+        }
+
+        var tasks = unreadGroups
+            .Select(group => MarkEmailsReadAsync(
+                userId,
+                group.Key,
+                group.Select(item => item.MessageId).ToArray(),
+                cancellationToken))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+
+        var requested = results.Sum(result => result.RequestedCount);
+        var marked = results.Sum(result => result.MarkedCount);
+        var warnings = results
+            .Select(result => result.Warning)
+            .Where(warning => !string.IsNullOrWhiteSpace(warning))
+            .Select(warning => warning!)
+            .ToArray();
+
+        return new EmailBatchMarkReadResult(requested, marked, warnings);
+    }
+
     public static EmailActionProposalResult ProposeAction(EmailProposedAction proposal)
     {
         ArgumentNullException.ThrowIfNull(proposal);

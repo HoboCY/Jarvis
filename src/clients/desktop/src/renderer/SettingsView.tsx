@@ -51,6 +51,7 @@ export type SettingsEmailMonitor = {
   intervalMinutes: number;
   maxEmailsPerCheck: number;
   useAiClassification: boolean;
+  autoMarkReadOnList: boolean;
   vipSenders: string[];
   importantKeywords: string[];
   lastCheckedAtMs: number | null;
@@ -256,21 +257,30 @@ export function SettingsView(props: SettingsViewProps) {
                       {emailAccounts.map(account => {
                         const label = account.provider === "outlook" ? "Outlook" : "Gmail";
                         const busy = emailBusyProvider === account.provider;
+                        const needsReconnect = !account.connected && Boolean(account.displayAddress);
                         return (
                           <div key={account.provider} className="settings-row">
                             <div className="settings-row-info">
                               <Space size={8} align="center">
                                 <Text strong>{label}</Text>
-                                <Tag color={account.connected ? "success" : account.oauthReady ? "default" : "warning"}>
-                                  {account.connected ? "已连接" : account.oauthReady ? "未接入" : "待配置 OAuth"}
+                                <Tag color={account.connected ? "success" : needsReconnect || !account.oauthReady ? "warning" : "default"}>
+                                  {account.connected
+                                    ? "已连接"
+                                    : needsReconnect
+                                      ? "需重新授权"
+                                      : account.oauthReady
+                                        ? "未接入"
+                                        : "待配置 OAuth"}
                                 </Tag>
                               </Space>
                               <Text type="secondary">
                                 {account.connected
                                   ? account.displayAddress ?? `${label} 已授权`
-                                  : account.oauthReady
-                                    ? "点击右侧按钮在浏览器完成一键 OAuth 授权"
-                                    : "请先在后端配置应用级 ClientId 后重启后端"}
+                                  : needsReconnect
+                                    ? `${account.displayAddress}：${account.detail ?? "凭据需要重新授权，请点击右侧按钮重新连接。"}`
+                                    : account.oauthReady
+                                      ? account.detail ?? "点击右侧按钮在浏览器完成一键 OAuth 授权"
+                                      : "请先在后端配置应用级 ClientId 后重启后端"}
                               </Text>
                             </div>
                             {account.connected ? (
@@ -288,7 +298,7 @@ export function SettingsView(props: SettingsViewProps) {
                                 loading={busy}
                                 onClick={() => onConnectEmailAccount(account.provider)}
                               >
-                                {busy ? "打开中…" : `连接 ${label}`}
+                                {busy ? "打开中…" : needsReconnect ? `重新连接 ${label}` : `连接 ${label}`}
                               </Button>
                             )}
                           </div>
@@ -365,6 +375,20 @@ export function SettingsView(props: SettingsViewProps) {
                           checked={emailMonitor.useAiClassification}
                           disabled={monitorBusy}
                           onChange={checked => onSaveEmailMonitorSettings({ useAiClassification: checked })}
+                        />
+                      </div>
+
+                      <div className="settings-row">
+                        <div className="settings-row-info">
+                          <Text strong>查信后自动标为已读</Text>
+                          <Text type="secondary">
+                            聊天列出未读汇总后，自动把已展示邮件在原邮箱标为已读（不包含被过滤的推广/社交邮件；后台巡检不会自动标已读）
+                          </Text>
+                        </div>
+                        <Switch
+                          checked={emailMonitor.autoMarkReadOnList}
+                          disabled={monitorBusy}
+                          onChange={checked => onSaveEmailMonitorSettings({ autoMarkReadOnList: checked })}
                         />
                       </div>
 

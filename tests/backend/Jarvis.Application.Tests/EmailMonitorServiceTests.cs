@@ -102,6 +102,7 @@ public sealed class EmailMonitorServiceTests
         Assert.Equal(3, first.Alerts.Count);
         Assert.DoesNotContain(first.Alerts, alert => alert.MessageId == "msg-promo");
         Assert.DoesNotContain(first.Alerts, alert => alert.MessageId == "msg-old");
+        Assert.Empty(provider.MarkedReadIds);
 
         // Second run must skip all already-seen messages cleanly.
         var second = await service.RunForUserAsync(userId, manualTrigger: true, CancellationToken.None);
@@ -183,6 +184,8 @@ public sealed class EmailMonitorServiceTests
         EmailProviderKind provider,
         IReadOnlyList<EmailMessageSummary> messages) : IEmailProviderClient
     {
+        public List<string> MarkedReadIds { get; } = [];
+
         public EmailProviderKind Provider => provider;
 
         public Task<EmailAccountStatus> GetStatusAsync(Guid userId, CancellationToken cancellationToken) =>
@@ -196,6 +199,15 @@ public sealed class EmailMonitorServiceTests
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);
+
+        public Task<EmailMarkReadResult> MarkMessagesReadAsync(
+            Guid userId,
+            IReadOnlyList<string> messageIds,
+            CancellationToken cancellationToken)
+        {
+            MarkedReadIds.AddRange(messageIds);
+            return Task.FromResult(new EmailMarkReadResult(provider, messageIds.Count, messageIds.Count, Array.Empty<string>()));
+        }
     }
 
     private sealed class InMemoryEmailMonitorStore(EmailMonitorConfig initialConfig) : IEmailMonitorStore

@@ -1,21 +1,26 @@
+using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Jarvis.Application.Email;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Jarvis.Infrastructure.Email;
 
 /// <summary>
-/// Read-only Microsoft Graph REST connector for Outlook / Microsoft 365 mailboxes.
+/// Microsoft Graph REST connector for Outlook / Microsoft 365 mailboxes.
 /// </summary>
-public sealed class OutlookGraphEmailClient(
+public sealed partial class OutlookGraphEmailClient(
     IHttpClientFactory httpClientFactory,
     OAuthAccessTokenCache tokenCache,
     IEmailConnectionStore connectionStore,
     IEmailTokenProtector tokenProtector,
-    IOptions<EmailOptions> options) : IEmailProviderClient
+    IOptions<EmailOptions> options,
+    ILogger<OutlookGraphEmailClient>? logger = null) : IEmailProviderClient
 {
     public const string HttpClientName = "jarvis.email.outlook";
+    private const int MaxWriteConcurrency = 6;
 
     public EmailProviderKind Provider => EmailProviderKind.Outlook;
 
@@ -24,6 +29,16 @@ public sealed class OutlookGraphEmailClient(
         var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Outlook, cancellationToken);
         if (stored is not null)
         {
+            if (!tokenProtector.TryUnprotect(stored.ProtectedRefreshToken, out _))
+            {
+                return new EmailAccountStatus(
+                    Provider: EmailProviderKind.Outlook,
+                    AccountId: stored.Id.ToString("D"),
+                    Configured: false,
+                    DisplayAddress: stored.DisplayAddress,
+                    Detail: "Stored Outlook OAuth refresh token cannot be decrypted; reconnect your Outlook account.");
+            }
+
             return new EmailAccountStatus(
                 Provider: EmailProviderKind.Outlook,
                 AccountId: stored.Id.ToString("D"),
@@ -91,6 +106,11 @@ public sealed class OutlookGraphEmailClient(
         using var response = await client.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
+            if (logger?.IsEnabled(LogLevel.Warning) == true)
+            {
+                LogGraphRequestFailed(logger, "list_messages", (int)response.StatusCode);
+            }
+
             throw new InvalidOperationException($"Microsoft Graph list messages returned HTTP {(int)response.StatusCode}.");
         }
 
@@ -161,6 +181,11 @@ public sealed class OutlookGraphEmailClient(
 
         if (!response.IsSuccessStatusCode)
         {
+            if (logger?.IsEnabled(LogLevel.Warning) == true)
+            {
+                LogGraphRequestFailed(logger, "get_message", (int)response.StatusCode);
+            }
+
             throw new InvalidOperationException($"Microsoft Graph get message returned HTTP {(int)response.StatusCode}.");
         }
 
@@ -187,6 +212,139 @@ public sealed class OutlookGraphEmailClient(
             BodyText: bodyContent ?? fallbackPreview ?? string.Empty);
     }
 
+    public async Task<EmailMarkReadResult> MarkMessagesReadAsync(
+        Guid userId,
+        IReadOnlyList<string> messageIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = (messageIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(EmailToolService.MaxProposedMessageIds)
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            return new EmailMarkReadResult(EmailProviderKind.Outlook, 0, 0, Array.Empty<string>());
+        }
+
+        var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Outlook, cancellationToken);
+        if (stored is not null && !EmailOAuthService.HasMailWriteScope(EmailProviderKind.Outlook, stored.Scopes))
+        {
+            return new EmailMarkReadResult(
+                EmailProviderKind.Outlook,
+                ids.Length,
+                0,
+                ids,
+                "Outlook 当前仅授予只读权限，未能自动标为已读；请在设置页断开并重新连接 Outlook 以授予 Mail.ReadWrite 权限。");
+        }
+
+        var settings = options.Value.Outlook;
+        var accessToken = await TryAcquireTokenAsync(userId, settings, cancellationToken);
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return new EmailMarkReadResult(
+                EmailProviderKind.Outlook,
+                ids.Length,
+                0,
+                ids,
+                "Outlook is not connected.");
+        }
+
+        var baseUri = EnsureTrailingSlash(settings.GraphBaseUrl);
+        using var client = httpClientFactory.CreateClient(HttpClientName);
+        using var semaphore = new SemaphoreSlim(MaxWriteConcurrency, MaxWriteConcurrency);
+        var failedFlags = new bool[ids.Length];
+        var forbiddenFlags = new bool[ids.Length];
+
+        var tasks = new Task[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var index = i;
+            var id = ids[index];
+            tasks[index] = PatchReadAsync(index, id);
+        }
+
+        await Task.WhenAll(tasks);
+
+        var failedIds = new List<string>();
+        var anyForbidden = false;
+        for (var i = 0; i < ids.Length; i++)
+        {
+            if (failedFlags[i])
+            {
+                failedIds.Add(ids[i]);
+                if (forbiddenFlags[i])
+                {
+                    anyForbidden = true;
+                }
+            }
+        }
+
+        var markedCount = ids.Length - failedIds.Count;
+        string? warning = null;
+        if (anyForbidden)
+        {
+            warning = "Outlook 拒绝标为已读（HTTP 403），请在设置页断开并重新连接 Outlook 以授予 Mail.ReadWrite 权限。";
+        }
+        else if (failedIds.Count > 0)
+        {
+            warning = $"Failed to mark {failedIds.Count}/{ids.Length} Outlook message(s) as read.";
+        }
+
+        return new EmailMarkReadResult(
+            EmailProviderKind.Outlook,
+            ids.Length,
+            markedCount,
+            failedIds,
+            warning);
+
+        async Task PatchReadAsync(int index, string id)
+        {
+            await semaphore.WaitAsync(cancellationToken);
+            try
+            {
+                var requestUri = new Uri(baseUri, $"me/messages/{Uri.EscapeDataString(id)}");
+                using var request = new HttpRequestMessage(HttpMethod.Patch, requestUri);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                request.Content = new StringContent("""{"isRead":true}""", Encoding.UTF8, "application/json");
+                using var response = await client.SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    failedFlags[index] = true;
+                    forbiddenFlags[index] = response.StatusCode == HttpStatusCode.Forbidden;
+                    if (logger?.IsEnabled(LogLevel.Warning) == true)
+                    {
+                        LogGraphRequestFailed(logger, "mark_read", (int)response.StatusCode);
+                    }
+                }
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        }
+    }
+
+    private static string ResolveRefreshScope(string? storedScopes, string configuredScopes)
+    {
+        var raw = !string.IsNullOrWhiteSpace(storedScopes)
+            ? storedScopes
+            : !string.IsNullOrWhiteSpace(configuredScopes)
+                ? configuredScopes
+                : "https://graph.microsoft.com/Mail.ReadWrite offline_access";
+
+        var tokens = raw
+            .Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+        if (!tokens.Any(token => string.Equals(token, "offline_access", StringComparison.OrdinalIgnoreCase)))
+        {
+            tokens.Add("offline_access");
+        }
+
+        return string.Join(' ', tokens);
+    }
+
     private async Task<string?> TryAcquireTokenAsync(
         Guid userId,
         OutlookEmailOptions settings,
@@ -199,7 +357,17 @@ public sealed class OutlookGraphEmailClient(
 
         if (stored is not null)
         {
-            refreshToken = tokenProtector.Unprotect(stored.ProtectedRefreshToken);
+            if (!tokenProtector.TryUnprotect(stored.ProtectedRefreshToken, out var unprotected))
+            {
+                if (logger?.IsEnabled(LogLevel.Warning) == true)
+                {
+                    LogRefreshTokenUnprotectFailed(logger);
+                }
+
+                throw new InvalidOperationException("Stored Outlook OAuth refresh token cannot be decrypted; reconnect required.");
+            }
+
+            refreshToken = unprotected;
             cacheKey = EmailOAuthService.CacheKey(userId, EmailProviderKind.Outlook);
         }
         else if (settings.HasStaticCredentials)
@@ -218,14 +386,13 @@ public sealed class OutlookGraphEmailClient(
             EnsureTrailingSlash(settings.TokenEndpointBaseUrl),
             $"{Uri.EscapeDataString(tenant)}/oauth2/v2.0/token");
 
+        var refreshScope = ResolveRefreshScope(stored?.Scopes, settings.Scopes);
         var form = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["client_id"] = settings.ClientId.Trim(),
             ["grant_type"] = "refresh_token",
             ["refresh_token"] = refreshToken?.Trim() ?? string.Empty,
-            ["scope"] = string.IsNullOrWhiteSpace(settings.Scopes)
-                ? "https://graph.microsoft.com/Mail.Read offline_access"
-                : settings.Scopes.Trim()
+            ["scope"] = refreshScope
         };
         if (!string.IsNullOrWhiteSpace(settings.ClientSecret))
         {
@@ -336,4 +503,10 @@ public sealed class OutlookGraphEmailClient(
             _ => trimmed
         };
     }
+
+    [LoggerMessage(EventId = 3611, Level = LogLevel.Warning, Message = "Stored Outlook OAuth refresh token cannot be decrypted; reconnect required.")]
+    private static partial void LogRefreshTokenUnprotectFailed(ILogger logger);
+
+    [LoggerMessage(EventId = 3612, Level = LogLevel.Warning, Message = "Microsoft Graph {Operation} returned HTTP {StatusCode}.")]
+    private static partial void LogGraphRequestFailed(ILogger logger, string operation, int statusCode);
 }

@@ -1,7 +1,9 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Jarvis.Application.Email;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Jarvis.Infrastructure.Email;
@@ -9,12 +11,13 @@ namespace Jarvis.Infrastructure.Email;
 /// <summary>
 /// Read-only Gmail REST API v1 connector.
 /// </summary>
-public sealed class GmailApiEmailClient(
+public sealed partial class GmailApiEmailClient(
     IHttpClientFactory httpClientFactory,
     OAuthAccessTokenCache tokenCache,
     IEmailConnectionStore connectionStore,
     IEmailTokenProtector tokenProtector,
-    IOptions<EmailOptions> options) : IEmailProviderClient
+    IOptions<EmailOptions> options,
+    ILogger<GmailApiEmailClient>? logger = null) : IEmailProviderClient
 {
     public const string HttpClientName = "jarvis.email.gmail";
     private const int MaxMetadataConcurrency = 6;
@@ -26,6 +29,16 @@ public sealed class GmailApiEmailClient(
         var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Gmail, cancellationToken);
         if (stored is not null)
         {
+            if (!tokenProtector.TryUnprotect(stored.ProtectedRefreshToken, out _))
+            {
+                return new EmailAccountStatus(
+                    Provider: EmailProviderKind.Gmail,
+                    AccountId: stored.Id.ToString("D"),
+                    Configured: false,
+                    DisplayAddress: stored.DisplayAddress,
+                    Detail: "Stored Gmail OAuth refresh token cannot be decrypted; reconnect your Gmail account.");
+            }
+
             return new EmailAccountStatus(
                 Provider: EmailProviderKind.Gmail,
                 AccountId: stored.Id.ToString("D"),
@@ -90,6 +103,11 @@ public sealed class GmailApiEmailClient(
         using var listResponse = await client.SendAsync(listRequest, cancellationToken);
         if (!listResponse.IsSuccessStatusCode)
         {
+            if (logger?.IsEnabled(LogLevel.Warning) == true)
+            {
+                LogGmailRequestFailed(logger, "list_messages", (int)listResponse.StatusCode);
+            }
+
             throw new InvalidOperationException($"Gmail list messages returned HTTP {(int)listResponse.StatusCode}.");
         }
 
@@ -185,6 +203,11 @@ public sealed class GmailApiEmailClient(
 
         if (!response.IsSuccessStatusCode)
         {
+            if (logger?.IsEnabled(LogLevel.Warning) == true)
+            {
+                LogGmailRequestFailed(logger, "get_message", (int)response.StatusCode);
+            }
+
             throw new InvalidOperationException($"Gmail get message returned HTTP {(int)response.StatusCode}.");
         }
 
@@ -215,6 +238,72 @@ public sealed class GmailApiEmailClient(
             BodyText: bodyText);
     }
 
+    public async Task<EmailMarkReadResult> MarkMessagesReadAsync(
+        Guid userId,
+        IReadOnlyList<string> messageIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = (messageIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(EmailToolService.MaxProposedMessageIds)
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            return new EmailMarkReadResult(EmailProviderKind.Gmail, 0, 0, Array.Empty<string>());
+        }
+
+        var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Gmail, cancellationToken);
+        if (stored is not null && !EmailOAuthService.HasMailWriteScope(EmailProviderKind.Gmail, stored.Scopes))
+        {
+            return new EmailMarkReadResult(
+                EmailProviderKind.Gmail,
+                ids.Length,
+                0,
+                ids,
+                "Gmail 当前仅授予只读权限，未能自动标为已读；请在设置页断开并重新连接 Gmail 以授予 gmail.modify 权限。");
+        }
+
+        var settings = options.Value.Gmail;
+        var accessToken = await TryAcquireTokenAsync(userId, settings, cancellationToken);
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return new EmailMarkReadResult(
+                EmailProviderKind.Gmail,
+                ids.Length,
+                0,
+                ids,
+                "Gmail is not connected.");
+        }
+
+        var baseUri = EnsureTrailingSlash(settings.ApiBaseUrl);
+        var requestUri = new Uri(baseUri, "users/me/messages/batchModify");
+        using var client = httpClientFactory.CreateClient(HttpClientName);
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        request.Content = new StringContent(
+            JsonSerializer.Serialize(new { ids, removeLabelIds = new[] { "UNREAD" } }),
+            Encoding.UTF8,
+            "application/json");
+
+        using var response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            if (logger?.IsEnabled(LogLevel.Warning) == true)
+            {
+                LogGmailRequestFailed(logger, "batch_modify_mark_read", (int)response.StatusCode);
+            }
+
+            var warning = response.StatusCode == HttpStatusCode.Forbidden
+                ? "Gmail 拒绝标为已读（HTTP 403），请在设置页断开并重新连接 Gmail 以授予 gmail.modify 权限。"
+                : $"Gmail batch mark-read returned HTTP {(int)response.StatusCode}.";
+            return new EmailMarkReadResult(EmailProviderKind.Gmail, ids.Length, 0, ids, warning);
+        }
+
+        return new EmailMarkReadResult(EmailProviderKind.Gmail, ids.Length, ids.Length, Array.Empty<string>());
+    }
+
     private async Task<string?> TryAcquireTokenAsync(
         Guid userId,
         GmailEmailOptions settings,
@@ -227,7 +316,17 @@ public sealed class GmailApiEmailClient(
 
         if (stored is not null)
         {
-            refreshToken = tokenProtector.Unprotect(stored.ProtectedRefreshToken);
+            if (!tokenProtector.TryUnprotect(stored.ProtectedRefreshToken, out var unprotected))
+            {
+                if (logger?.IsEnabled(LogLevel.Warning) == true)
+                {
+                    LogRefreshTokenUnprotectFailed(logger);
+                }
+
+                throw new InvalidOperationException("Stored Gmail OAuth refresh token cannot be decrypted; reconnect required.");
+            }
+
+            refreshToken = unprotected;
             cacheKey = EmailOAuthService.CacheKey(userId, EmailProviderKind.Gmail);
         }
         else if (settings.HasStaticCredentials)
@@ -426,4 +525,10 @@ public sealed class GmailApiEmailClient(
 
         return list;
     }
+
+    [LoggerMessage(EventId = 3621, Level = LogLevel.Warning, Message = "Stored Gmail OAuth refresh token cannot be decrypted; reconnect required.")]
+    private static partial void LogRefreshTokenUnprotectFailed(ILogger logger);
+
+    [LoggerMessage(EventId = 3622, Level = LogLevel.Warning, Message = "Gmail API {Operation} returned HTTP {StatusCode}.")]
+    private static partial void LogGmailRequestFailed(ILogger logger, string operation, int statusCode);
 }

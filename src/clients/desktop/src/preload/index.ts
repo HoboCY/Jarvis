@@ -65,6 +65,7 @@ const jarvisApi = {
     useAiClassification: boolean;
     vipSenders: string[];
     importantKeywords: string[];
+    autoMarkReadOnList?: boolean;
   }): Promise<unknown> => invoke("backend:updateEmailMonitor", input),
   runEmailMonitorNow: (): Promise<unknown> =>
     invoke("backend:runEmailMonitorNow"),

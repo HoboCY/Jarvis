@@ -57,6 +57,7 @@ interface Window {
       useAiClassification: boolean;
       vipSenders: string[];
       importantKeywords: string[];
+      autoMarkReadOnList?: boolean;
     }) => Promise<unknown>;
     runEmailMonitorNow?: () => Promise<unknown>;
     createRealtimeClientSecret: (input: {

@@ -470,6 +470,11 @@ namespace Jarvis.Infrastructure.Data.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("AutoMarkReadOnList")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("INTEGER");
 

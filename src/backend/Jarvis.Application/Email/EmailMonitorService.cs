@@ -82,7 +82,8 @@ public sealed class EmailMonitorService(
             Math.Clamp(request.MaxEmailsPerCheck, 1, 25),
             request.UseAiClassification,
             NormalizeRuleList(request.VipSenders),
-            NormalizeRuleList(request.ImportantKeywords));
+            NormalizeRuleList(request.ImportantKeywords),
+            request.AutoMarkReadOnList);
 
         var updated = await store.UpdateAsync(
             userId,
@@ -520,7 +521,8 @@ public sealed class EmailMonitorService(
             config.LastCheckedAtMs,
             config.LastSummary,
             config.LastError,
-            connectedAccountCount);
+            connectedAccountCount,
+            config.AutoMarkReadOnList);
 
     private static EmailProviderValue ToProviderValue(EmailProviderKind provider) =>
         provider == EmailProviderKind.Outlook ? EmailProviderValue.Outlook : EmailProviderValue.Gmail;

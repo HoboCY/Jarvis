@@ -424,6 +424,7 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
         {
             entity.ToTable("EmailMonitorSettings");
             entity.HasKey(setting => setting.UserId);
+            entity.Property(setting => setting.AutoMarkReadOnList).HasDefaultValue(true);
             entity.Property(setting => setting.VipSendersJson).HasMaxLength(20_000).IsRequired();
             entity.Property(setting => setting.ImportantKeywordsJson).HasMaxLength(20_000).IsRequired();
             entity.Property(setting => setting.LastSummary).HasMaxLength(500);

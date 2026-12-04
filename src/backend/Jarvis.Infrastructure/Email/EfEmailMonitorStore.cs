@@ -69,7 +69,8 @@ public sealed class EfEmailMonitorStore(
             request.UseAiClassification,
             JsonSerializer.Serialize(request.VipSenders ?? Array.Empty<string>(), JsonOptions),
             JsonSerializer.Serialize(request.ImportantKeywords ?? Array.Empty<string>(), JsonOptions),
-            nowMs);
+            nowMs,
+            request.AutoMarkReadOnList);
 
         await db.SaveChangesAsync(cancellationToken);
         return ToConfig(setting);
@@ -291,7 +292,8 @@ public sealed class EfEmailMonitorStore(
             DeserializeList(setting.ImportantKeywordsJson),
             setting.LastCheckedAtMs,
             setting.LastSummary,
-            setting.LastError);
+            setting.LastError,
+            setting.AutoMarkReadOnList);
 
     private static string[] DeserializeList(string json)
     {
