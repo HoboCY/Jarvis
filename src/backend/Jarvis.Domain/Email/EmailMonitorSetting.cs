@@ -14,7 +14,8 @@ public sealed class EmailMonitorSetting
         bool useAiClassification,
         string vipSendersJson,
         string importantKeywordsJson,
-        long updatedAtMs)
+        long updatedAtMs,
+        bool autoMarkReadOnList = true)
     {
         UserId = userId;
         Enabled = enabled;
@@ -24,6 +25,7 @@ public sealed class EmailMonitorSetting
         VipSendersJson = vipSendersJson;
         ImportantKeywordsJson = importantKeywordsJson;
         UpdatedAtMs = updatedAtMs;
+        AutoMarkReadOnList = autoMarkReadOnList;
         Version = 1;
     }
 
@@ -36,6 +38,8 @@ public sealed class EmailMonitorSetting
     public int MaxEmailsPerCheck { get; private set; }
 
     public bool UseAiClassification { get; private set; }
+
+    public bool AutoMarkReadOnList { get; private set; } = true;
 
     public string VipSendersJson { get; private set; } = "[]";
 
@@ -65,7 +69,8 @@ public sealed class EmailMonitorSetting
             useAiClassification: true,
             vipSendersJson: "[]",
             importantKeywordsJson: "[]",
-            updatedAtMs: nowMs);
+            updatedAtMs: nowMs,
+            autoMarkReadOnList: true);
     }
 
     public void UpdatePreferences(
@@ -75,7 +80,8 @@ public sealed class EmailMonitorSetting
         bool useAiClassification,
         string vipSendersJson,
         string importantKeywordsJson,
-        long nowMs)
+        long nowMs,
+        bool? autoMarkReadOnList = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(vipSendersJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(importantKeywordsJson);
@@ -84,6 +90,10 @@ public sealed class EmailMonitorSetting
         IntervalMinutes = ClampInterval(intervalMinutes);
         MaxEmailsPerCheck = ClampMaxEmails(maxEmailsPerCheck);
         UseAiClassification = useAiClassification;
+        if (autoMarkReadOnList.HasValue)
+        {
+            AutoMarkReadOnList = autoMarkReadOnList.Value;
+        }
         VipSendersJson = vipSendersJson;
         ImportantKeywordsJson = importantKeywordsJson;
         UpdatedAtMs = nowMs;

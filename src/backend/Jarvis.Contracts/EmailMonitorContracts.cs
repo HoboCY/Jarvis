@@ -10,7 +10,8 @@ public sealed record EmailMonitorSettingsResponse(
     long? LastCheckedAtMs,
     string? LastSummary,
     string? LastError,
-    int ConnectedAccountCount);
+    int ConnectedAccountCount,
+    bool AutoMarkReadOnList = true);
 
 public sealed record UpdateEmailMonitorRequest(
     bool Enabled,
@@ -18,7 +19,8 @@ public sealed record UpdateEmailMonitorRequest(
     int MaxEmailsPerCheck,
     bool UseAiClassification,
     IReadOnlyList<string>? VipSenders = null,
-    IReadOnlyList<string>? ImportantKeywords = null);
+    IReadOnlyList<string>? ImportantKeywords = null,
+    bool? AutoMarkReadOnList = null);
 
 public sealed record ImportantEmailAlertItem(
     EmailProviderValue Provider,

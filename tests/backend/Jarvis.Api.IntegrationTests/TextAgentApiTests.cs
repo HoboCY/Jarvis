@@ -13,6 +13,7 @@ namespace Jarvis.Api.IntegrationTests;
 public sealed class TextAgentApiTests
 {
     private static readonly string[] GmailPromoIds = ["gmail-promo-1"];
+    private static readonly string[] ToggleMarkIds = ["outlook-msg-1"];
 
     [Fact]
     public async Task TextAgentTurnExecutesEmailTriageToolsThroughMafHarnessWithoutRealtimeSession()
@@ -267,44 +268,43 @@ public sealed class TextAgentApiTests
                 }
             });
 
+        var outlookProvider = new FakeEmailProvider(
+            EmailProviderKind.Outlook,
+            "work@contoso.com",
+            [
+                new EmailMessageSummary(
+                    EmailProviderKind.Outlook,
+                    "outlook-urgent-1",
+                    "thread-1",
+                    "上线确认",
+                    "PM <pm@contoso.com>",
+                    "2026-12-03T01:00:00Z",
+                    false,
+                    ["Important"],
+                    "请今天 18:00 前确认")
+            ]);
+        var gmailProvider = new FakeEmailProvider(
+            EmailProviderKind.Gmail,
+            "me@gmail.com",
+            [
+                new EmailMessageSummary(
+                    EmailProviderKind.Gmail,
+                    "gmail-promo-1",
+                    "thread-2",
+                    "年末大促",
+                    "Shop <promo@shop.example>",
+                    "2026-12-03T00:30:00Z",
+                    false,
+                    ["UNREAD", "CATEGORY_PROMOTIONS"],
+                    "全场五折")
+            ]);
+
         using var factory = new TestApplicationFactory(
             databasePath: null,
             deleteDatabaseOnDispose: true,
             outboxPublisher: null,
             textAgentChatClientFactory: new StaticChatClientFactory(scriptedClient),
-            emailProviders:
-            [
-                new FakeEmailProvider(
-                    EmailProviderKind.Outlook,
-                    "work@contoso.com",
-                    [
-                        new EmailMessageSummary(
-                            EmailProviderKind.Outlook,
-                            "outlook-urgent-1",
-                            "thread-1",
-                            "上线确认",
-                            "PM <pm@contoso.com>",
-                            "2026-12-03T01:00:00Z",
-                            false,
-                            ["Important"],
-                            "请今天 18:00 前确认")
-                    ]),
-                new FakeEmailProvider(
-                    EmailProviderKind.Gmail,
-                    "me@gmail.com",
-                    [
-                        new EmailMessageSummary(
-                            EmailProviderKind.Gmail,
-                            "gmail-promo-1",
-                            "thread-2",
-                            "年末大促",
-                            "Shop <promo@shop.example>",
-                            "2026-12-03T00:30:00Z",
-                            false,
-                            ["UNREAD", "CATEGORY_PROMOTIONS"],
-                            "全场五折")
-                    ])
-            ]);
+            emailProviders: [outlookProvider, gmailProvider]);
         using var client = CreateAuthorizedClient(factory);
         var conversation = await CreateConversationAsync(client, "默认过滤促销");
 
@@ -327,7 +327,93 @@ public sealed class TextAgentApiTests
         Assert.Contains("work@contoso.com", capturedToolPayload, StringComparison.Ordinal);
         Assert.Contains("me@gmail.com", capturedToolPayload, StringComparison.Ordinal);
         Assert.Contains("\"filteredPromotionsCount\":1", capturedToolPayload, StringComparison.Ordinal);
+        Assert.Contains("\"markedReadCount\":1", capturedToolPayload, StringComparison.Ordinal);
         Assert.DoesNotContain("gmail-promo-1", capturedToolPayload, StringComparison.Ordinal);
+        Assert.Equal(["outlook-urgent-1"], outlookProvider.MarkedReadIds.ToArray());
+        Assert.Empty(gmailProvider.MarkedReadIds);
+    }
+
+    [Fact]
+    public async Task ListEmailsToolRespectsAutoMarkReadToggleAndPerCallOverride()
+    {
+        var outlookProvider = new FakeEmailProvider(
+            EmailProviderKind.Outlook,
+            "work@contoso.com",
+            [
+                new EmailMessageSummary(
+                    EmailProviderKind.Outlook,
+                    "outlook-msg-1",
+                    "thread-1",
+                    "周报提醒",
+                    "PM <pm@contoso.com>",
+                    "2026-12-03T01:00:00Z",
+                    false,
+                    [],
+                    "请查收本周进展")
+            ]);
+
+        var scriptedClient = new ScriptedToolChatClient(
+        [
+            new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [
+                new FunctionCallContent("call-list-default", "list_emails", new Dictionary<string, object?>
+                {
+                    ["provider"] = "outlook",
+                    ["unreadOnly"] = true
+                })
+            ])),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "已列出未读邮件（未自动标已读）。")),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [
+                new FunctionCallContent("call-mark-explicit", "mark_emails_read", new Dictionary<string, object?>
+                {
+                    ["provider"] = "outlook",
+                    ["messageIds"] = ToggleMarkIds
+                })
+            ])),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "已手动标为已读。"))
+        ]);
+
+        using var factory = new TestApplicationFactory(
+            databasePath: null,
+            deleteDatabaseOnDispose: true,
+            outboxPublisher: null,
+            textAgentChatClientFactory: new StaticChatClientFactory(scriptedClient),
+            emailProviders: [outlookProvider]);
+        using var client = CreateAuthorizedClient(factory);
+
+        // Disable AutoMarkReadOnList via API.
+        var updateResponse = await client.PutAsJsonAsync("/api/v1/email/monitor", new UpdateEmailMonitorRequest(
+            Enabled: true,
+            IntervalMinutes: 10,
+            MaxEmailsPerCheck: 15,
+            UseAiClassification: true,
+            AutoMarkReadOnList: false));
+        Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
+        var updated = await updateResponse.Content.ReadFromJsonAsync<EmailMonitorSettingsResponse>();
+        Assert.False(updated!.AutoMarkReadOnList);
+
+        var conversation = await CreateConversationAsync(client, "自动已读开关测试");
+
+        using var firstTurnRequest = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/conversations/{conversation.Id}/turns/text")
+        {
+            Content = JsonContent.Create(new TextAgentTurnRequest("toggle-turn-1", "列出未读邮件"))
+        };
+        firstTurnRequest.Headers.Add("Idempotency-Key", "toggle-turn-key-1");
+        using var firstTurnResponse = await client.SendAsync(firstTurnRequest);
+        Assert.Equal(HttpStatusCode.OK, firstTurnResponse.StatusCode);
+        Assert.Empty(outlookProvider.MarkedReadIds);
+
+        using var secondTurnRequest = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/conversations/{conversation.Id}/turns/text")
+        {
+            Content = JsonContent.Create(new TextAgentTurnRequest("toggle-turn-2", "把刚才那封标为已读"))
+        };
+        secondTurnRequest.Headers.Add("Idempotency-Key", "toggle-turn-key-2");
+        using var secondTurnResponse = await client.SendAsync(secondTurnRequest);
+        Assert.Equal(HttpStatusCode.OK, secondTurnResponse.StatusCode);
+        var secondTurn = await secondTurnResponse.Content.ReadFromJsonAsync<TextAgentTurnResponse>();
+        Assert.Equal("mark_emails_read", Assert.Single(secondTurn!.Actions).Type);
+        Assert.Equal(["outlook-msg-1"], outlookProvider.MarkedReadIds.ToArray());
     }
 
     private static HttpClient CreateAuthorizedClient(TestApplicationFactory factory)
@@ -396,6 +482,8 @@ public sealed class TextAgentApiTests
         string address,
         IReadOnlyList<EmailMessageSummary> messages) : IEmailProviderClient
     {
+        public List<string> MarkedReadIds { get; } = [];
+
         public EmailProviderKind Provider => provider;
 
         public Task<EmailAccountStatus> GetStatusAsync(Guid userId, CancellationToken cancellationToken) =>
@@ -408,6 +496,15 @@ public sealed class TextAgentApiTests
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);
+
+        public Task<EmailMarkReadResult> MarkMessagesReadAsync(
+            Guid userId,
+            IReadOnlyList<string> messageIds,
+            CancellationToken cancellationToken)
+        {
+            MarkedReadIds.AddRange(messageIds);
+            return Task.FromResult(new EmailMarkReadResult(provider, messageIds.Count, messageIds.Count, Array.Empty<string>()));
+        }
     }
 
     private sealed class InspectingToolChatClient(

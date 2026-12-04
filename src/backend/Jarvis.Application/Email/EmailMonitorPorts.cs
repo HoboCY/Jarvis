@@ -35,7 +35,8 @@ public sealed record EmailMonitorConfig(
     IReadOnlyList<string> ImportantKeywords,
     long? LastCheckedAtMs,
     string? LastSummary,
-    string? LastError);
+    string? LastError,
+    bool AutoMarkReadOnList = true);
 
 public sealed record EmailMonitorAlertRecord(
     EmailProviderKind Provider,

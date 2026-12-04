@@ -1192,6 +1192,8 @@ export interface components {
             lastError: null | string;
             /** Format: int32 */
             connectedAccountCount: number | string;
+            /** @default true */
+            autoMarkReadOnList: boolean;
         };
         /** @enum {unknown} */
         EmailProviderValue: "outlook" | "gmail";
@@ -1651,6 +1653,7 @@ export interface components {
             useAiClassification: boolean;
             vipSenders?: null | string[];
             importantKeywords?: null | string[];
+            autoMarkReadOnList?: null | boolean;
         };
         WakeWordBootstrapResponse: {
             enabled: boolean;

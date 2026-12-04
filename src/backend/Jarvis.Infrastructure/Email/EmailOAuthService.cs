@@ -90,6 +90,7 @@ public sealed class EmailOAuthService(
                 EmailProviderKind.Outlook,
                 EmailProviderValue.Outlook,
                 byProvider.GetValueOrDefault(EmailProviderKind.Outlook),
+                tokenProtector,
                 settings.Outlook.IsOAuthAppReady,
                 settings.Outlook.HasStaticCredentials,
                 settings.Outlook.DisplayAddress),
@@ -97,6 +98,7 @@ public sealed class EmailOAuthService(
                 EmailProviderKind.Gmail,
                 EmailProviderValue.Gmail,
                 byProvider.GetValueOrDefault(EmailProviderKind.Gmail),
+                tokenProtector,
                 settings.Gmail.IsOAuthAppReady,
                 settings.Gmail.HasStaticCredentials,
                 settings.Gmail.DisplayAddress)
@@ -311,6 +313,32 @@ public sealed class EmailOAuthService(
             || string.Equals(scope, "https://graph.microsoft.com/Mail.ReadWrite", StringComparison.OrdinalIgnoreCase));
     }
 
+    internal static bool HasMailWriteScope(EmailProviderKind provider, string? scopeValue)
+    {
+        if (string.IsNullOrWhiteSpace(scopeValue))
+        {
+            return true;
+        }
+
+        var granted = scopeValue
+            .Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (granted.Length == 0)
+        {
+            return true;
+        }
+
+        if (provider == EmailProviderKind.Gmail)
+        {
+            return granted.Any(scope =>
+                string.Equals(scope, "https://www.googleapis.com/auth/gmail.modify", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(scope, "https://mail.google.com/", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return granted.Any(scope =>
+            string.Equals(scope, "Mail.ReadWrite", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scope, "https://graph.microsoft.com/Mail.ReadWrite", StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task<TokenExchangeResult> ExchangeCodeAsync(
         EmailProviderKind provider,
         string code,
@@ -439,12 +467,26 @@ public sealed class EmailOAuthService(
         EmailProviderKind kind,
         EmailProviderValue value,
         StoredEmailConnection? stored,
+        IEmailTokenProtector tokenProtector,
         bool oauthReady,
         bool hasStaticCredentials,
         string staticDisplayAddress)
     {
         if (stored is not null)
         {
+            if (!tokenProtector.TryUnprotect(stored.ProtectedRefreshToken, out _))
+            {
+                return new EmailAccountConnectionResponse(
+                    Provider: value,
+                    Connected: false,
+                    OAuthReady: oauthReady,
+                    DisplayAddress: stored.DisplayAddress,
+                    Scopes: stored.Scopes,
+                    ConnectedAtMs: stored.ConnectedAtMs,
+                    Detail: "已保存的 OAuth 凭据无法解密（可能因运行环境或密钥变更），请重新点击连接完成授权。");
+            }
+
+            var hasWriteScope = HasMailWriteScope(kind, stored.Scopes);
             return new EmailAccountConnectionResponse(
                 Provider: value,
                 Connected: true,
@@ -452,7 +494,9 @@ public sealed class EmailOAuthService(
                 DisplayAddress: stored.DisplayAddress,
                 Scopes: stored.Scopes,
                 ConnectedAtMs: stored.ConnectedAtMs,
-                Detail: "已通过 OAuth 接入（只读整理，写操作需确认）。");
+                Detail: hasWriteScope
+                    ? "已通过 OAuth 接入（支持邮件整理与自动标已读）。"
+                    : "已通过 OAuth 接入（当前仅只读权限；如需自动标已读，请先断开并重新连接授权）。");
         }
 
         if (hasStaticCredentials)

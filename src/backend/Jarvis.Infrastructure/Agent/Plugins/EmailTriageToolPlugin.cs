@@ -52,6 +52,7 @@ public sealed class EmailTriageToolPlugin(
                 [Description("When true, return unread messages only (default true).")] bool? unreadOnly = null,
                 [Description("Maximum messages to return (1-25, default 15).")] int? maxResults = null,
                 [Description("When true, exclude promotional/social emails for faster, cleaner triage (default true when query is empty, false when searching).")] bool? excludePromotions = null,
+                [Description("When true, mark the returned unread emails (excluding filtered promotions) as read in the remote mailbox; when false, keep them unread; when omitted, follow the user's AutoMarkReadOnList setting for unread queries.")] bool? markAsRead = null,
                 CancellationToken cancellationToken = default) =>
             {
                 if (!TryParseOptionalProvider(provider, out var parsedProvider))
@@ -62,22 +63,50 @@ public sealed class EmailTriageToolPlugin(
                     }, JsonOptions);
                 }
 
+                var effectiveUnreadOnly = unreadOnly ?? true;
                 var effectiveExcludePromotions = excludePromotions ?? string.IsNullOrWhiteSpace(query);
+                bool shouldMarkRead;
+                if (markAsRead.HasValue)
+                {
+                    shouldMarkRead = markAsRead.Value;
+                }
+                else if (effectiveUnreadOnly)
+                {
+                    var monitorStatus = await monitorService.GetStatusAsync(context.Request.UserId, cancellationToken);
+                    shouldMarkRead = monitorStatus.AutoMarkReadOnList;
+                }
+                else
+                {
+                    shouldMarkRead = false;
+                }
+
                 var result = await emailService.ListEmailsAsync(
                     context.Request.UserId,
                     new EmailSearchQuery(
                         Provider: parsedProvider,
                         Query: query,
                         Folder: folder,
-                        UnreadOnly: unreadOnly ?? true,
+                        UnreadOnly: effectiveUnreadOnly,
                         MaxResults: maxResults ?? EmailToolService.DefaultMaxResults,
                         ExcludePromotions: effectiveExcludePromotions),
                     cancellationToken);
 
+                var warnings = result.Warnings.ToList();
+                var markedReadCount = 0;
+                if (shouldMarkRead && result.Messages.Any(message => !message.IsRead))
+                {
+                    var markResult = await emailService.MarkMessagesReadAcrossProvidersAsync(
+                        context.Request.UserId,
+                        result.Messages,
+                        cancellationToken);
+                    markedReadCount = markResult.MarkedCount;
+                    warnings.AddRange(markResult.Warnings);
+                }
+
                 context.RecordAction(new TextAgentActionResult(
                     "list_emails",
                     true,
-                    Detail: $"count={result.Messages.Count}, filteredPromos={result.FilteredLowPriorityCount}"));
+                    Detail: $"count={result.Messages.Count}, filteredPromos={result.FilteredLowPriorityCount}, markedRead={markedReadCount}"));
 
                 return JsonSerializer.Serialize(new
                 {
@@ -92,7 +121,9 @@ public sealed class EmailTriageToolPlugin(
                     }),
                     count = result.Messages.Count,
                     filteredPromotionsCount = result.FilteredLowPriorityCount,
-                    warnings = result.Warnings,
+                    markedReadCount,
+                    autoMarkReadApplied = shouldMarkRead,
+                    warnings,
                     messages = result.Messages.Select(message => new
                     {
                         provider = message.Provider.ToString().ToLowerInvariant(),
@@ -108,7 +139,7 @@ public sealed class EmailTriageToolPlugin(
                 }, JsonOptions);
             },
             name: "list_emails",
-            description: "List or search emails across configured Outlook and/or Gmail mailboxes in parallel, returning connected account statuses and excluding promotions by default for triage.");
+            description: "List or search emails across configured Outlook and/or Gmail mailboxes in parallel, returning connected account statuses, excluding promotions by default, and marking returned unread emails as read when AutoMarkReadOnList is enabled.");
 
         var readEmail = AIFunctionFactory.Create(
             async (
@@ -150,6 +181,40 @@ public sealed class EmailTriageToolPlugin(
             },
             name: "read_email",
             description: "Read the sanitized plain-text content of a specific Outlook or Gmail email message.");
+
+        var markEmailsRead = AIFunctionFactory.Create(
+            async (
+                [Description("Mailbox provider: 'outlook' or 'gmail'.")] string provider,
+                [Description("One or more provider messageIds returned by list_emails to mark as read.")] string[] messageIds,
+                CancellationToken cancellationToken = default) =>
+            {
+                if (!TryParseRequiredProvider(provider, out var parsedProvider))
+                {
+                    return JsonSerializer.Serialize(new { markedCount = 0, error = "provider must be 'outlook' or 'gmail'." }, JsonOptions);
+                }
+
+                var result = await emailService.MarkEmailsReadAsync(
+                    context.Request.UserId,
+                    parsedProvider,
+                    messageIds,
+                    cancellationToken);
+                var succeeded = result.Warning is null && result.FailedMessageIds.Count == 0;
+                context.RecordAction(new TextAgentActionResult(
+                    "mark_emails_read",
+                    succeeded,
+                    Detail: $"provider={parsedProvider.ToString().ToLowerInvariant()}, marked={result.MarkedCount}/{result.RequestedCount}"));
+
+                return JsonSerializer.Serialize(new
+                {
+                    provider = parsedProvider.ToString().ToLowerInvariant(),
+                    requestedCount = result.RequestedCount,
+                    markedCount = result.MarkedCount,
+                    failedMessageIds = result.FailedMessageIds,
+                    warning = result.Warning
+                }, JsonOptions);
+            },
+            name: "mark_emails_read",
+            description: "Mark one or more Outlook or Gmail emails as read in the remote mailbox.");
 
         var proposeEmailAction = AIFunctionFactory.Create(
             (
@@ -212,6 +277,7 @@ public sealed class EmailTriageToolPlugin(
                 [Description("Whether to use AI classification alongside VIP/keyword rules.")] bool? useAiClassification = null,
                 [Description("Optional VIP sender addresses or domains to add (e.g. boss@company.com).")] string[]? addVipSenders = null,
                 [Description("Optional important keywords to add.")] string[]? addKeywords = null,
+                [Description("Whether chat list_emails should automatically mark returned unread emails as read in the remote mailbox.")] bool? autoMarkReadOnList = null,
                 [Description("When true, immediately run one monitor scan after saving settings.")] bool runNow = false,
                 CancellationToken cancellationToken = default) =>
             {
@@ -237,7 +303,8 @@ public sealed class EmailTriageToolPlugin(
                         MaxEmailsPerCheck: current.MaxEmailsPerCheck,
                         UseAiClassification: useAiClassification ?? current.UseAiClassification,
                         VipSenders: mergedVips,
-                        ImportantKeywords: mergedKeywords),
+                        ImportantKeywords: mergedKeywords,
+                        AutoMarkReadOnList: autoMarkReadOnList ?? current.AutoMarkReadOnList),
                     cancellationToken);
 
                 RunEmailMonitorResponse? runResult = null;
@@ -265,7 +332,7 @@ public sealed class EmailTriageToolPlugin(
             name: "configure_email_monitor",
             description: "Configure scheduled important-email monitoring (enable/disable, interval, AI toggle, add VIP senders or keywords) and optionally run an immediate scan.");
 
-        return [listAccounts, listEmails, readEmail, proposeEmailAction, getMonitorStatus, configureMonitor];
+        return [listAccounts, listEmails, readEmail, markEmailsRead, proposeEmailAction, getMonitorStatus, configureMonitor];
     }
 
     private static bool TryParseOptionalProvider(string? value, out EmailProviderKind? provider)

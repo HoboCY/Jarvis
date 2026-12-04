@@ -414,6 +414,208 @@ public sealed class EmailConnectorTests
         Assert.Equal(["o-1", "g-urgent"], result.Messages.Select(item => item.MessageId).ToArray());
     }
 
+    [Fact]
+    public async Task ClientsReportUnconfiguredAndFailWithWarningWhenStoredTokenCannotBeDecrypted()
+    {
+        var userId = Guid.CreateVersion7();
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var connections = new InMemoryStoredConnectionStore(
+        [
+            new StoredEmailConnection(Guid.CreateVersion7(), userId, EmailProviderKind.Outlook, "me@outlook.com", "corrupt-cipher", "Mail.Read", nowMs),
+            new StoredEmailConnection(Guid.CreateVersion7(), userId, EmailProviderKind.Gmail, "me@gmail.com", "corrupt-cipher", "gmail.readonly", nowMs)
+        ]);
+        var failingProtector = new FailingTokenProtector();
+        var options = Options.Create(new EmailOptions
+        {
+            Outlook = new OutlookEmailOptions { ClientId = "outlook-client-id" },
+            Gmail = new GmailEmailOptions { ClientId = "gmail-client-id", ClientSecret = "gmail-secret" }
+        });
+        var httpFactory = new SingleHandlerHttpClientFactory(new StubHttpHandler(_ =>
+            throw new InvalidOperationException("HTTP call should not be made when token cannot be decrypted.")));
+        var tokenCache = new OAuthAccessTokenCache(httpFactory, TimeProvider.System);
+
+        var outlookClient = new OutlookGraphEmailClient(httpFactory, tokenCache, connections, failingProtector, options);
+        var gmailClient = new GmailApiEmailClient(httpFactory, tokenCache, connections, failingProtector, options);
+        var service = new EmailToolService([outlookClient, gmailClient]);
+
+        var statuses = await service.ListAccountsAsync(userId, CancellationToken.None);
+        Assert.All(statuses, status =>
+        {
+            Assert.False(status.Configured);
+            Assert.Contains("cannot be decrypted", status.Detail, StringComparison.OrdinalIgnoreCase);
+        });
+
+        var listResult = await service.ListEmailsAsync(userId, new EmailSearchQuery(), CancellationToken.None);
+        Assert.Empty(listResult.Messages);
+        Assert.Equal(2, listResult.Warnings.Count);
+    }
+
+    [Fact]
+    public async Task OutlookAndGmailClientsMarkMessagesReadUsingPatchAndBatchModify()
+    {
+        var outlookPatchedIds = new ConcurrentBag<string>();
+        var outlookPayloads = new ConcurrentBag<string>();
+        string? gmailBatchBody = null;
+
+        var handler = new StubHttpHandler(async (request, cancellationToken) =>
+        {
+            var uri = request.RequestUri!.AbsoluteUri;
+            if (request.Method == HttpMethod.Patch && uri.Contains("/me/messages/", StringComparison.Ordinal))
+            {
+                outlookPatchedIds.Add(request.RequestUri.AbsolutePath.Split('/')[^1]);
+                outlookPayloads.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"isRead":true}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (request.Method == HttpMethod.Post && uri.Contains("users/me/messages/batchModify", StringComparison.Ordinal))
+            {
+                gmailBatchBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            throw new InvalidOperationException($"Unexpected {request.Method} {uri}");
+        });
+
+        var userId = Guid.CreateVersion7();
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var connections = new InMemoryStoredConnectionStore(
+        [
+            new StoredEmailConnection(
+                Guid.CreateVersion7(),
+                userId,
+                EmailProviderKind.Outlook,
+                "me@outlook.com",
+                "outlook-refresh",
+                "https://graph.microsoft.com/Mail.ReadWrite offline_access",
+                nowMs),
+            new StoredEmailConnection(
+                Guid.CreateVersion7(),
+                userId,
+                EmailProviderKind.Gmail,
+                "me@gmail.com",
+                "gmail-refresh",
+                "https://www.googleapis.com/auth/gmail.modify",
+                nowMs)
+        ]);
+
+        var options = Options.Create(new EmailOptions
+        {
+            Outlook = new OutlookEmailOptions { ClientId = "outlook-client-id" },
+            Gmail = new GmailEmailOptions { ClientId = "gmail-client-id", ClientSecret = "gmail-secret" }
+        });
+        var httpFactory = new SingleHandlerHttpClientFactory(handler);
+        var tokenCache = new OAuthAccessTokenCache(httpFactory, TimeProvider.System);
+        tokenCache.SeedToken($"email:outlook:{userId:D}", "outlook-token", 3600);
+        tokenCache.SeedToken($"email:gmail:{userId:D}", "gmail-token", 3600);
+
+        var service = new EmailToolService(
+        [
+            new OutlookGraphEmailClient(httpFactory, tokenCache, connections, new PassThroughTokenProtector(), options),
+            new GmailApiEmailClient(httpFactory, tokenCache, connections, new PassThroughTokenProtector(), options)
+        ]);
+
+        var batchResult = await service.MarkMessagesReadAcrossProvidersAsync(
+            userId,
+            [
+                new EmailMessageSummary(EmailProviderKind.Outlook, "o-unread-1", null, "S1", "a@b.com", null, false, [], "body"),
+                new EmailMessageSummary(EmailProviderKind.Outlook, "o-read-already", null, "S2", "a@b.com", null, true, [], "body"),
+                new EmailMessageSummary(EmailProviderKind.Gmail, "g-unread-1", null, "S3", "c@d.com", null, false, ["UNREAD"], "body"),
+                new EmailMessageSummary(EmailProviderKind.Gmail, "g-unread-2", null, "S4", "c@d.com", null, false, ["UNREAD"], "body")
+            ],
+            CancellationToken.None);
+
+        Assert.Equal(3, batchResult.RequestedCount);
+        Assert.Equal(3, batchResult.MarkedCount);
+        Assert.Empty(batchResult.Warnings);
+        Assert.Equal(["o-unread-1"], outlookPatchedIds.ToArray());
+        Assert.Equal(["""{"isRead":true}"""], outlookPayloads.ToArray());
+        Assert.NotNull(gmailBatchBody);
+        Assert.Contains("g-unread-1", gmailBatchBody, StringComparison.Ordinal);
+        Assert.Contains("g-unread-2", gmailBatchBody, StringComparison.Ordinal);
+        Assert.Contains("\"removeLabelIds\":[\"UNREAD\"]", gmailBatchBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReadOnlyStoredScopesStillRefreshAndReadButWarnOnMarkRead()
+    {
+        var tokenRefreshScopes = new ConcurrentBag<string>();
+        var handler = new StubHttpHandler(async (request, cancellationToken) =>
+        {
+            var uri = request.RequestUri!.AbsoluteUri;
+            if (uri.Contains("/oauth2/v2.0/token", StringComparison.Ordinal))
+            {
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                var parsed = body
+                    .Split('&', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(pair => pair.Split('=', 2))
+                    .ToDictionary(
+                        parts => Uri.UnescapeDataString(parts[0]),
+                        parts => parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty,
+                        StringComparer.Ordinal);
+                tokenRefreshScopes.Add(parsed["scope"]);
+                return JsonResponse("""{"access_token":"readonly-access","expires_in":3600}""");
+            }
+
+            if (uri.Contains("/me/messages?", StringComparison.Ordinal))
+            {
+                return JsonResponse("""{"value":[{"id":"o-1","subject":"Hello","from":{"emailAddress":{"address":"a@b.com"}},"isRead":false}]}""");
+            }
+
+            throw new InvalidOperationException($"Unexpected {request.Method} {uri}");
+        });
+
+        var userId = Guid.CreateVersion7();
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var connections = new InMemoryStoredConnectionStore(
+        [
+            new StoredEmailConnection(
+                Guid.CreateVersion7(),
+                userId,
+                EmailProviderKind.Outlook,
+                "me@outlook.com",
+                "outlook-readonly-refresh",
+                "https://graph.microsoft.com/Mail.Read offline_access",
+                nowMs),
+            new StoredEmailConnection(
+                Guid.CreateVersion7(),
+                userId,
+                EmailProviderKind.Gmail,
+                "me@gmail.com",
+                "gmail-readonly-refresh",
+                "https://www.googleapis.com/auth/gmail.readonly email",
+                nowMs)
+        ]);
+        var options = Options.Create(new EmailOptions
+        {
+            Outlook = new OutlookEmailOptions { ClientId = "outlook-client-id" },
+            Gmail = new GmailEmailOptions { ClientId = "gmail-client-id", ClientSecret = "gmail-secret" }
+        });
+        var httpFactory = new SingleHandlerHttpClientFactory(handler);
+        var tokenCache = new OAuthAccessTokenCache(httpFactory, TimeProvider.System);
+        var service = new EmailToolService(
+        [
+            new OutlookGraphEmailClient(httpFactory, tokenCache, connections, new PassThroughTokenProtector(), options),
+            new GmailApiEmailClient(httpFactory, tokenCache, connections, new PassThroughTokenProtector(), options)
+        ]);
+
+        var listed = await service.ListEmailsAsync(userId, new EmailSearchQuery(Provider: EmailProviderKind.Outlook), CancellationToken.None);
+        Assert.Single(listed.Messages);
+        var usedScope = Assert.Single(tokenRefreshScopes);
+        Assert.Contains("Mail.Read", usedScope, StringComparison.Ordinal);
+        Assert.DoesNotContain("Mail.ReadWrite", usedScope, StringComparison.Ordinal);
+
+        var outlookMark = await service.MarkEmailsReadAsync(userId, EmailProviderKind.Outlook, ["o-1"], CancellationToken.None);
+        Assert.Equal(0, outlookMark.MarkedCount);
+        Assert.Contains("Mail.ReadWrite", outlookMark.Warning, StringComparison.Ordinal);
+
+        var gmailMark = await service.MarkEmailsReadAsync(userId, EmailProviderKind.Gmail, ["g-1"], CancellationToken.None);
+        Assert.Equal(0, gmailMark.MarkedCount);
+        Assert.Contains("gmail.modify", gmailMark.Warning, StringComparison.Ordinal);
+    }
+
     private static HttpResponseMessage JsonResponse(string json) =>
         new(HttpStatusCode.OK)
         {
@@ -463,6 +665,40 @@ public sealed class EmailConnectorTests
         public string Protect(string plaintext) => plaintext;
 
         public string Unprotect(string ciphertext) => ciphertext;
+
+        public bool TryUnprotect(string ciphertext, out string plaintext)
+        {
+            plaintext = ciphertext;
+            return !string.IsNullOrWhiteSpace(ciphertext);
+        }
+    }
+
+    private sealed class FailingTokenProtector : IEmailTokenProtector
+    {
+        public string Protect(string plaintext) => plaintext;
+
+        public string Unprotect(string ciphertext) => throw new System.Security.Cryptography.CryptographicException("Invalid payload.");
+
+        public bool TryUnprotect(string ciphertext, out string plaintext)
+        {
+            plaintext = string.Empty;
+            return false;
+        }
+    }
+
+    private sealed class InMemoryStoredConnectionStore(IReadOnlyList<StoredEmailConnection> items) : IEmailConnectionStore
+    {
+        public Task<StoredEmailConnection?> GetActiveAsync(Guid userId, EmailProviderKind provider, CancellationToken cancellationToken) =>
+            Task.FromResult(items.FirstOrDefault(item => item.UserId == userId && item.Provider == provider));
+
+        public Task<IReadOnlyList<StoredEmailConnection>> ListActiveAsync(Guid userId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<StoredEmailConnection>>(items.Where(item => item.UserId == userId).ToArray());
+
+        public Task<StoredEmailConnection> UpsertAsync(Guid userId, EmailProviderKind provider, string displayAddress, string protectedRefreshToken, string scopes, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<bool> DisconnectAsync(Guid userId, EmailProviderKind provider, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
     }
 
     private sealed class StubEmailProvider(
@@ -482,5 +718,11 @@ public sealed class EmailConnectorTests
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);
+
+        public Task<EmailMarkReadResult> MarkMessagesReadAsync(
+            Guid userId,
+            IReadOnlyList<string> messageIds,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new EmailMarkReadResult(provider, messageIds.Count, messageIds.Count, Array.Empty<string>()));
     }
 }

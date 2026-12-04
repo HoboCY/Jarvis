@@ -65,6 +65,18 @@ public sealed record EmailActionProposalResult(
     string Summary,
     string? Error = null);
 
+public sealed record EmailMarkReadResult(
+    EmailProviderKind Provider,
+    int RequestedCount,
+    int MarkedCount,
+    IReadOnlyList<string> FailedMessageIds,
+    string? Warning = null);
+
+public sealed record EmailBatchMarkReadResult(
+    int RequestedCount,
+    int MarkedCount,
+    IReadOnlyList<string> Warnings);
+
 /// <summary>
 /// Provider-specific read connector for a configured mailbox (Outlook via Microsoft Graph or Gmail REST API).
 /// Mutating mailbox operations must remain gated by explicit user approval rather than silent tool execution.
@@ -85,5 +97,10 @@ public interface IEmailProviderClient
     Task<EmailMessageDetail?> GetMessageAsync(
         Guid userId,
         string messageId,
+        CancellationToken cancellationToken);
+
+    Task<EmailMarkReadResult> MarkMessagesReadAsync(
+        Guid userId,
+        IReadOnlyList<string> messageIds,
         CancellationToken cancellationToken);
 }

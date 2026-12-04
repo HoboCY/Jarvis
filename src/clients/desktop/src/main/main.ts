@@ -1195,7 +1195,8 @@ if (!app.requestSingleInstanceLock()) {
         || !Number.isSafeInteger(input.intervalMinutes)
         || typeof input.maxEmailsPerCheck !== "number"
         || !Number.isSafeInteger(input.maxEmailsPerCheck)
-        || typeof input.useAiClassification !== "boolean") {
+        || typeof input.useAiClassification !== "boolean"
+        || (input.autoMarkReadOnList !== undefined && typeof input.autoMarkReadOnList !== "boolean")) {
         throw desktopActionFailure("terminal", "invalid_input");
       }
       return requestBackend(
@@ -1207,7 +1208,10 @@ if (!app.requestSingleInstanceLock()) {
           maxEmailsPerCheck: input.maxEmailsPerCheck,
           useAiClassification: input.useAiClassification,
           vipSenders: optionalStringArray(input.vipSenders, "vipSenders", 50),
-          importantKeywords: optionalStringArray(input.importantKeywords, "importantKeywords", 50)
+          importantKeywords: optionalStringArray(input.importantKeywords, "importantKeywords", 50),
+          ...(typeof input.autoMarkReadOnList === "boolean"
+            ? { autoMarkReadOnList: input.autoMarkReadOnList }
+            : {})
         });
     });
     handleDesktopIpc("backend:runEmailMonitorNow", () =>
