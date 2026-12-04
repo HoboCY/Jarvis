@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using Jarvis.Application.Email;
@@ -188,7 +189,7 @@ public sealed class EmailConnectorTests
     [Fact]
     public async Task EmailClientsTrimWhitespaceInOAuthRefreshCredentials()
     {
-        var tokenPayloads = new List<Dictionary<string, string>>();
+        var tokenPayloads = new ConcurrentBag<Dictionary<string, string>>();
         var handler = new StubHttpHandler(async (request, cancellationToken) =>
         {
             var uri = request.RequestUri!.AbsoluteUri;
@@ -249,15 +250,168 @@ public sealed class EmailConnectorTests
         Assert.Empty(list.Warnings);
         Assert.Equal(2, tokenPayloads.Count);
 
-        var gmailPayload = tokenPayloads[0];
-        Assert.Equal("gmail-client-id", gmailPayload["client_id"]);
+        var gmailPayload = Assert.Single(tokenPayloads, payload => payload["client_id"] == "gmail-client-id");
         Assert.Equal("gmail-client-secret", gmailPayload["client_secret"]);
         Assert.Equal("gmail-refresh-token", gmailPayload["refresh_token"]);
 
-        var outlookPayload = tokenPayloads[1];
-        Assert.Equal("outlook-client-id", outlookPayload["client_id"]);
+        var outlookPayload = Assert.Single(tokenPayloads, payload => payload["client_id"] == "outlook-client-id");
         Assert.Equal("outlook-client-secret", outlookPayload["client_secret"]);
         Assert.Equal("outlook-refresh-token", outlookPayload["refresh_token"]);
+    }
+
+    [Fact]
+    public async Task GmailApiClientFetchesMetadataInParallelPreservingOrderAndExcludesPromotionsWhenRequested()
+    {
+        var seenListQueries = new ConcurrentQueue<string>();
+        var activeMetadataRequests = 0;
+        var maxConcurrentMetadataRequests = 0;
+
+        var handler = new StubHttpHandler(async (request, cancellationToken) =>
+        {
+            var uri = request.RequestUri!.AbsoluteUri;
+            if (uri.Contains("users/me/messages?", StringComparison.Ordinal))
+            {
+                seenListQueries.Enqueue(request.RequestUri.Query);
+                return JsonResponse("""{"messages":[{"id":"m1"},{"id":"m2"},{"id":"m3"},{"id":"m4"},{"id":"m5"},{"id":"m6"},{"id":"m7"},{"id":"m8"}]}""");
+            }
+
+            if (uri.Contains("format=metadata", StringComparison.Ordinal))
+            {
+                var current = Interlocked.Increment(ref activeMetadataRequests);
+                while (true)
+                {
+                    var observed = Volatile.Read(ref maxConcurrentMetadataRequests);
+                    if (current <= observed || Interlocked.CompareExchange(ref maxConcurrentMetadataRequests, current, observed) == observed)
+                    {
+                        break;
+                    }
+                }
+
+                try
+                {
+                    var id = request.RequestUri.AbsolutePath.Split('/')[^1];
+                    var delayMs = id == "m1" ? 40 : 10;
+                    await Task.Delay(delayMs, cancellationToken);
+                    return JsonResponse($$"""
+                    {
+                      "id": "{{id}}",
+                      "threadId": "th-{{id}}",
+                      "labelIds": ["UNREAD", "INBOX"],
+                      "snippet": "snippet-{{id}}",
+                      "internalDate": "1796173200000",
+                      "payload": {
+                        "headers": [
+                          { "name": "Subject", "value": "Subject {{id}}" },
+                          { "name": "From", "value": "Sender <sender@example.com>" }
+                        ]
+                      }
+                    }
+                    """);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeMetadataRequests);
+                }
+            }
+
+            throw new InvalidOperationException($"Unexpected URI: {uri}");
+        });
+
+        var options = Options.Create(new EmailOptions
+        {
+            Gmail = new GmailEmailOptions
+            {
+                Enabled = true,
+                DisplayAddress = "me@gmail.com",
+                AccessToken = "gmail-static-token"
+            }
+        });
+        var httpFactory = new SingleHandlerHttpClientFactory(handler);
+        var tokenCache = new OAuthAccessTokenCache(httpFactory, TimeProvider.System);
+        var gmailClient = new GmailApiEmailClient(httpFactory, tokenCache, new EmptyEmailConnectionStore(), new PassThroughTokenProtector(), options);
+        var service = new EmailToolService([gmailClient]);
+
+        var filtered = await service.ListEmailsAsync(
+            Guid.CreateVersion7(),
+            new EmailSearchQuery(EmailProviderKind.Gmail, UnreadOnly: true, MaxResults: 8, ExcludePromotions: true),
+            CancellationToken.None);
+
+        Assert.Equal(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"], filtered.Messages.Select(item => item.MessageId).ToArray());
+        Assert.True(maxConcurrentMetadataRequests > 1, $"Expected parallel Gmail metadata fetches, got max concurrency {maxConcurrentMetadataRequests}.");
+        Assert.True(seenListQueries.TryDequeue(out var firstQuery));
+        var decodedFirst = Uri.UnescapeDataString(firstQuery);
+        Assert.Contains("-category:promotions", decodedFirst, StringComparison.Ordinal);
+        Assert.Contains("-category:social", decodedFirst, StringComparison.Ordinal);
+
+        await service.ListEmailsAsync(
+            Guid.CreateVersion7(),
+            new EmailSearchQuery(EmailProviderKind.Gmail, UnreadOnly: true, MaxResults: 8, ExcludePromotions: false),
+            CancellationToken.None);
+
+        Assert.True(seenListQueries.TryDequeue(out var secondQuery));
+        var decodedSecond = Uri.UnescapeDataString(secondQuery);
+        Assert.DoesNotContain("-category:promotions", decodedSecond, StringComparison.Ordinal);
+        Assert.DoesNotContain("-category:social", decodedSecond, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EmailToolServiceQueriesProvidersInParallelAndReturnsAccountsWithFilteredPromoCount()
+    {
+        var activeProviders = 0;
+        var maxConcurrentProviders = 0;
+
+        async Task TrackConcurrencyAsync()
+        {
+            var current = Interlocked.Increment(ref activeProviders);
+            while (true)
+            {
+                var observed = Volatile.Read(ref maxConcurrentProviders);
+                if (current <= observed || Interlocked.CompareExchange(ref maxConcurrentProviders, current, observed) == observed)
+                {
+                    break;
+                }
+            }
+
+            await Task.Delay(30);
+            Interlocked.Decrement(ref activeProviders);
+        }
+
+        var gmail = new StubEmailProvider(
+            EmailProviderKind.Gmail,
+            "me@gmail.com",
+            async () =>
+            {
+                await TrackConcurrencyAsync();
+                return
+                [
+                    new EmailMessageSummary(EmailProviderKind.Gmail, "g-urgent", "t1", "账单逾期提醒", "Billing <b@example.com>", "2026-12-03T01:00:00Z", false, ["UNREAD", "INBOX"], "请今日支付"),
+                    new EmailMessageSummary(EmailProviderKind.Gmail, "g-promo", "t2", "限时五折促销", "Shop <shop@example.com>", "2026-12-03T02:00:00Z", false, ["UNREAD", "CATEGORY_PROMOTIONS"], "立即抢购")
+                ];
+            });
+
+        var outlook = new StubEmailProvider(
+            EmailProviderKind.Outlook,
+            "me@outlook.com",
+            async () =>
+            {
+                await TrackConcurrencyAsync();
+                return
+                [
+                    new EmailMessageSummary(EmailProviderKind.Outlook, "o-1", "t3", "项目评审会议", "PM <pm@contoso.com>", "2026-12-03T03:00:00Z", false, ["Important"], "请确认时间")
+                ];
+            });
+
+        var service = new EmailToolService([outlook, gmail]);
+        var result = await service.ListEmailsAsync(
+            Guid.CreateVersion7(),
+            new EmailSearchQuery(UnreadOnly: true, ExcludePromotions: true),
+            CancellationToken.None);
+
+        Assert.True(maxConcurrentProviders >= 2, $"Expected providers to be queried in parallel, got {maxConcurrentProviders}.");
+        Assert.NotNull(result.Accounts);
+        Assert.Equal(2, result.Accounts.Count);
+        Assert.Equal(1, result.FilteredLowPriorityCount);
+        Assert.Equal(["o-1", "g-urgent"], result.Messages.Select(item => item.MessageId).ToArray());
     }
 
     private static HttpResponseMessage JsonResponse(string json) =>
@@ -309,5 +463,24 @@ public sealed class EmailConnectorTests
         public string Protect(string plaintext) => plaintext;
 
         public string Unprotect(string ciphertext) => ciphertext;
+    }
+
+    private sealed class StubEmailProvider(
+        EmailProviderKind provider,
+        string address,
+        Func<Task<IReadOnlyList<EmailMessageSummary>>> listFunc) : IEmailProviderClient
+    {
+        public EmailProviderKind Provider => provider;
+
+        public Task<EmailAccountStatus> GetStatusAsync(Guid userId, CancellationToken cancellationToken) =>
+            Task.FromResult(new EmailAccountStatus(provider, $"{provider}-stub", Configured: true, DisplayAddress: address));
+
+        public Task<IReadOnlyList<EmailMessageSummary>> ListMessagesAsync(
+            Guid userId,
+            EmailSearchQuery query,
+            CancellationToken cancellationToken) => listFunc();
+
+        public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
+            Task.FromResult<EmailMessageDetail?>(null);
     }
 }

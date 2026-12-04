@@ -18,7 +18,8 @@ public sealed record EmailSearchQuery(
     string? Query = null,
     string? Folder = null,
     bool UnreadOnly = true,
-    int MaxResults = 15);
+    int MaxResults = 15,
+    bool ExcludePromotions = false);
 
 public sealed record EmailMessageSummary(
     EmailProviderKind Provider,
@@ -45,7 +46,9 @@ public sealed record EmailMessageDetail(
 
 public sealed record EmailListResult(
     IReadOnlyList<EmailMessageSummary> Messages,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<EmailAccountStatus>? Accounts = null,
+    int FilteredLowPriorityCount = 0);
 
 public sealed record EmailProposedAction(
     EmailProviderKind Provider,

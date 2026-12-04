@@ -1,10 +1,41 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Button, ConfigProvider, theme } from "antd";
+import zhCN from "antd/locale/zh_CN";
+import { Prompts } from "@ant-design/x";
+import {
+  Activity,
+  Bell,
+  Bot,
+  ChevronRight,
+  FolderOpen,
+  Link2,
+  ListChecks,
+  Mail,
+  MessageSquare,
+  Mic,
+  Moon,
+  Plus,
+  SendHorizontal,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Terminal,
+  X
+} from "lucide-react";
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
 import "./app.css";
 import { MarkdownMessage } from "./MarkdownMessage.js";
 import {
+  formatElapsedSeconds,
+  formatMessageTimestamp,
+  formatTurnDuration,
+  messageStatusLabel
+} from "./message-time.js";
+import { SettingsView, type SettingsTab, type ThemePreference } from "./SettingsView.js";
+import {
   ConversationSelectionOperationCoordinator,
   restoreSelectedConversation,
+  startupConversationErrorMessage,
   type ConversationSelectionSnapshot
 } from "./conversation-flow.js";
 import {
@@ -92,6 +123,8 @@ type Message = {
   status: string;
   inputModality?: string | null;
   outputModality?: string | null;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
 };
 
 type Conversation = {
@@ -127,13 +160,6 @@ type DesktopEmailMonitorSettings = {
   lastError: string | null;
   connectedAccountCount: number;
 };
-
-function parseRuleTextList(value: string): string[] {
-  return value
-    .split(/[,，\n]/)
-    .map(item => item.trim())
-    .filter(item => item.length > 0);
-}
 
 function workspaceLabel(path: string): string {
   const normalized = path.replace(/[\\/]+$/, "");
@@ -180,39 +206,24 @@ type Phase9bDelegateTaskIpcState = Readonly<{
   lastErrorCategory: "unavailable" | "none" | DesktopActionFailureCode;
 }>;
 
-const waveformHeights = [3, 5, 8, 4, 12, 7, 18, 8, 5, 13, 22, 9, 5, 15, 8, 4, 10, 17, 7, 5, 11, 6, 3];
+const waveformHeights = [4, 7, 11, 6, 15, 9, 18, 12, 18, 9, 15, 6, 11, 7, 4];
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
-  const paths: Record<IconName, ReactNode> = {
-    approvals: <><path d="M12 3 4.5 6v5.2c0 4.6 3.1 8.8 7.5 9.8 4.4-1 7.5-5.2 7.5-9.8V6L12 3Z" /><path d="m8.8 12 2.1 2.1 4.4-4.5" /></>,
-    assistant: <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="3.5" /><path d="M12 1.5v2M12 20.5v2M1.5 12h2M20.5 12h2" /></>,
-    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
-    chevron: <path d="m9 18 6-6-6-6" />,
-    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
-    conversation: <><path d="M21 13a7 7 0 0 1-7 7H7l-4 2 1.3-4A8.8 8.8 0 0 1 3 13a9 9 0 0 1 18 0Z" /><path d="M8 12h.01M12 12h.01M16 12h.01" /></>,
-    diagnostics: <><path d="M3 12h4l2-6 4 12 2-6h6" /><path d="M4 4h16v16H4z" /></>,
-    link: <><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2" /><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2" /></>,
-    microphone: <><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" /></>,
-    new: <><path d="M12 5v14M5 12h14" /><circle cx="12" cy="12" r="9" /></>,
-    send: <><path d="m22 2-7 20-4-9-9-4 20-7Z" /><path d="M22 2 11 13" /></>,
-    settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></>,
-    tasks: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>
-  };
-
-  return (
-    <svg
-      aria-hidden="true"
-      className="icon"
-      fill="none"
-      height={size}
-      viewBox="0 0 24 24"
-      width={size}
-    >
-      <g stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6">
-        {paths[name]}
-      </g>
-    </svg>
-  );
+  switch (name) {
+    case "approvals": return <ShieldCheck aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "assistant": return <Bot aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "bell": return <Bell aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "chevron": return <ChevronRight aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "close": return <X aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "conversation": return <MessageSquare aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "diagnostics": return <Activity aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "link": return <Link2 aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "microphone": return <Mic aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "new": return <Plus aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "send": return <SendHorizontal aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "settings": return <Settings aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+    case "tasks": return <ListChecks aria-hidden="true" className="icon" size={size} strokeWidth={1.75} />;
+  }
 }
 
 function realtimeStatusLabel(status: DesktopRealtimeStatus): string {
@@ -470,7 +481,7 @@ function TaskUserInputForm({
               >
                 <option value="">请选择</option>
                 {question.options.map(option => (
-                  <option key={option.label} value={option.label}>{option.label} — {option.description}</option>
+                  <option key={option.label} value={option.label}>{option.label}：{option.description}</option>
                 ))}
               </select>
             ) : (
@@ -618,7 +629,9 @@ function messageFrom(value: unknown): Message {
     text: typeof item.text === "string" ? item.text : null,
     status: String(item.status),
     inputModality: typeof item.inputModality === "string" ? item.inputModality : null,
-    outputModality: typeof item.outputModality === "string" ? item.outputModality : null
+    outputModality: typeof item.outputModality === "string" ? item.outputModality : null,
+    startedAtMs: typeof item.startedAtMs === "number" ? item.startedAtMs : null,
+    completedAtMs: typeof item.completedAtMs === "number" ? item.completedAtMs : null
   };
 }
 
@@ -704,7 +717,28 @@ function boundedPhase9bCount(value: number): number {
   return Math.min(128, Math.max(0, Number.isSafeInteger(value) ? value : 0));
 }
 
+const THEME_STORAGE_KEY = "jarvis.desktop.theme.v2";
+
+function loadSavedThemePreference(): ThemePreference {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "dark" || saved === "light" || saved === "system") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+  return "light";
+}
+
 export function App() {
+  const [activeNav, setActiveNav] = useState<"assistant" | "conversation" | "tasks" | "approvals" | "settings">("assistant");
+  const [activeView, setActiveView] = useState<"workspace" | "settings">("workspace");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("email");
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => loadSavedThemePreference());
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
+  );
   const [version, setVersion] = useState("loading");
   const [conversation, setConversation] = useState<Conversation | undefined>();
   const [device, setDevice] = useState<Device | undefined>();
@@ -741,7 +775,8 @@ export function App() {
   const [mobilePairingActionKey, setMobilePairingActionKey] = useState<string | undefined>();
   const [creatingMobilePairing, setCreatingMobilePairing] = useState(false);
   const [textTurnInFlight, setTextTurnInFlight] = useState(false);
-  const [pendingTurn, setPendingTurn] = useState<{ conversationId: string; userMessageId: string; text: string } | undefined>();
+  const [pendingTurn, setPendingTurn] = useState<{ conversationId: string; userMessageId: string; text: string; sentAtMs: number } | undefined>();
+  const [pendingNowMs, setPendingNowMs] = useState(() => Date.now());
   const [workspaceRoot, setWorkspaceRoot] = useState<string | undefined>();
   const [allowWriteFiles, setAllowWriteFiles] = useState(false);
   const [allowRunCommands, setAllowRunCommands] = useState(false);
@@ -1214,7 +1249,10 @@ export function App() {
     return false;
   }
 
-  async function createConversationFor(generation: number): Promise<Conversation | undefined> {
+  async function createConversationFor(
+    generation: number,
+    onError?: (reason: unknown) => void
+  ): Promise<Conversation | undefined> {
     if (!isCurrentConversationOperation(generation)) {
       return undefined;
     }
@@ -1237,6 +1275,7 @@ export function App() {
         }
         return next;
       } catch (reason) {
+        onError?.(reason);
         if (isCurrentConversationOperation(generation)) {
           setError(desktopActionMessage(reason));
         }
@@ -1300,6 +1339,7 @@ export function App() {
       return false;
     }
     try {
+      let lastFailureReason: unknown;
       const result = await restoreSelectedConversation({
         readSelection: async () => {
           const selection = await window.jarvis.getConversationSelection();
@@ -1312,29 +1352,56 @@ export function App() {
           if (!isCurrentConversationOperation(generation)) {
             throw new Error("Conversation operation is stale.");
           }
-          const value = await window.jarvis.getConversation(conversationId);
-          if (!isCurrentConversationOperation(generation)) {
-            throw new Error("Conversation operation is stale.");
+          try {
+            const value = await window.jarvis.getConversation(conversationId);
+            if (!isCurrentConversationOperation(generation)) {
+              throw new Error("Conversation operation is stale.");
+            }
+            return conversationFrom(value);
+          } catch (reason) {
+            lastFailureReason = reason;
+            throw reason;
           }
-          return conversationFrom(value);
         },
         clear: async () => {
-          const cleared = await conversationCoordinator.current!.clear(
-            generation,
-            () => window.jarvis.clearConversationSelection());
-          if (!cleared) {
-            throw new Error("Conversation operation is stale.");
+          try {
+            const cleared = await conversationCoordinator.current!.clear(
+              generation,
+              () => window.jarvis.clearConversationSelection());
+            if (!cleared) {
+              throw new Error("Conversation operation is stale.");
+            }
+          } catch (reason) {
+            lastFailureReason = reason;
+            throw reason;
           }
         },
-        create: () => createConversationFor(generation),
+        create: () => createConversationFor(generation, reason => {
+          lastFailureReason = reason;
+        }),
         isNotFound: isConversationNotFound
       });
       if (!isCurrentConversationOperation(generation)) {
         return false;
       }
       if (result.status === "retryable") {
+        let connectionError = backendConnection.current.error;
+        if (!connectionError
+          && lastFailureReason !== undefined
+          && projectDesktopActionFailure(lastFailureReason).code === "not_configured") {
+          const snapshot = await window.jarvis.getBackendConnectionState().catch(() => undefined);
+          if (snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)) {
+            const snapshotError = (snapshot as Record<string, unknown>).error;
+            if (typeof snapshotError === "string" && snapshotError.trim().length > 0) {
+              connectionError = snapshotError.trim();
+            }
+          }
+          if (!isCurrentConversationOperation(generation)) {
+            return false;
+          }
+        }
         startupSelectionRetry.current = result.conversationId;
-        setError("会话暂时不可用，请稍后重试。");
+        setError(startupConversationErrorMessage(lastFailureReason, connectionError));
         return false;
       }
       startupSelectionRetry.current = undefined;
@@ -2024,12 +2091,15 @@ export function App() {
       });
     };
 
+    const sentAtMs = Date.now();
     setDraft("");
     setError(undefined);
+    setPendingNowMs(sentAtMs);
     setPendingTurn({
       conversationId: activeConversation.id,
       userMessageId: crypto.randomUUID(),
-      text
+      text,
+      sentAtMs
     });
     setTextTurnInFlight(true);
     scrollConversationToBottom();
@@ -2167,12 +2237,85 @@ export function App() {
     }
   }
 
+  const resolvedTheme: "dark" | "light" = themePreference === "system"
+    ? (systemDark ? "dark" : "light")
+    : themePreference;
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) {
+      return;
+    }
+    const listener = (event: MediaQueryListEvent): void => setSystemDark(event.matches);
+    media.addEventListener("change", listener);
+    return () => media.removeEventListener("change", listener);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
+
+  useEffect(() => {
+    if (!pendingTurn) {
+      return;
+    }
+    setPendingNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setPendingNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingTurn]);
+
+  const updateThemePreference = (next: ThemePreference): void => {
+    setThemePreference(next);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access errors.
+    }
+  };
+
+  const toggleTheme = (): void => {
+    updateThemePreference(resolvedTheme === "dark" ? "light" : "dark");
+  };
+
   const popupNotification = notifications[0];
+  const currentHour = new Date().getHours();
+  const timeGreeting = currentHour < 12 ? "早上好" : currentHour < 18 ? "下午好" : "晚上好";
   const currentDate = new Intl.DateTimeFormat("zh-CN", {
     month: "long",
     day: "numeric",
     weekday: "long"
   }).format(new Date());
+  const hasMessages = (conversation?.messages.length ?? 0) > 0
+    || Boolean(pendingTurn && conversation && pendingTurn.conversationId === conversation.id);
+  const openSettings = (tab: SettingsTab = "email"): void => {
+    setActiveNav("settings");
+    setSettingsTab(tab);
+    setActiveView("settings");
+  };
+  const navigateTo = (
+    section: "assistant" | "conversation" | "tasks" | "approvals" | "settings",
+    panelId: string
+  ): void => {
+    setActiveNav(section);
+    if (section === "settings") {
+      setSettingsTab("email");
+      setActiveView("settings");
+      scrollToPanel(panelId);
+      return;
+    }
+    setActiveView("workspace");
+    if (section === "assistant" && conversationScrollRef.current) {
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      conversationScrollRef.current.scrollTo({
+        top: 0,
+        behavior: scrollBehaviorForReducedMotion(reducedMotion)
+      });
+      return;
+    }
+    scrollToPanel(panelId);
+  };
   const wakeLabel = status !== "connected"
     ? "连接后可使用语音"
     : wakeState === "error"
@@ -2222,637 +2365,553 @@ export function App() {
       };
 
   return (
-    <main className="jarvis-shell">
-      <div className="sr-only" aria-live="polite" aria-atomic="true">{actionAnnouncement}</div>
-      <div className="sr-only" aria-hidden="true">
-        <span data-testid="phase9b-app-status">{phase9bAppState}</span>
-        <span data-testid="phase9b-realtime-status">{phase9bRealtimeState}</span>
-        <span data-testid="phase9b-realtime-remote-track-count">{remoteTrackCount}</span>
-        {conversation ? <span data-testid="phase9b-conversation-id">{conversation.id}</span> : null}
-        <span data-testid="phase9b-message-count">{boundedPhase9bCount(conversation?.messageCount ?? 0)}</span>
-        <span data-testid="phase9b-task-count">{boundedPhase9bCount(tasks.length)}</span>
-        <span data-testid="phase9b-terminal-task-count">{boundedPhase9bCount(terminalTasks.length)}</span>
-        <span data-testid="phase9b-terminal-task-id">{terminalTasks[0]?.taskId ?? ""}</span>
-        <span data-testid="phase9b-terminal-task-status">{terminalTasks[0]?.status ?? ""}</span>
-        <span data-testid="phase9b-artifact-count">{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
-        <span data-testid="phase9b-artifact-restore-status">{artifactRestoreStatus}</span>
-        <span data-testid="phase9b-notification-count">{boundedPhase9bCount(notifications.length)}</span>
-        <span data-testid="phase9b-completed-notification-count">{boundedPhase9bCount(notifications.filter(item => item.type === "task.completed").length)}</span>
-        <span data-testid="phase9b-approval-count">{boundedPhase9bCount(approvals.length)}</span>
-        <span data-testid="phase9b-device-status">{phase9bDeviceState(device)}</span>
-        <span data-testid="phase9b-codex-task-status">{phase9bTaskStateValue}</span>
-        <span data-testid="phase9b-user-input-status">{phase9bUserInputState}</span>
-        <span data-testid="phase9b-approval-status">{phase9bApprovalState}</span>
-        <span data-testid="phase9b-signalr-status">{backendConnectionState}</span>
-        <span data-testid="phase9b-delegate-tool-advertised">{delegateObservation?.delegateToolAdvertised ?? "unavailable"}</span>
-        <span data-testid="phase9b-delegate-text-response-count">{delegateObservation?.delegateTextResponseCount ?? "unavailable"}</span>
-        <span data-testid="phase9b-delegate-tool-response-count">{delegateObservation?.delegateToolResponseCount ?? "unavailable"}</span>
-        <span data-testid="phase9b-delegate-sdk-call-count">{delegateObservation?.delegateSdkCallCount ?? "unavailable"}</span>
-        <span data-testid="phase9b-delegate-ipc-start-count">{phase9bDelegateTaskIpcState.startCount}</span>
-        <span data-testid="phase9b-delegate-ipc-success-count">{phase9bDelegateTaskIpcState.successCount}</span>
-        <span data-testid="phase9b-delegate-ipc-error-count">{phase9bDelegateTaskIpcState.errorCount}</span>
-        <span data-testid="phase9b-delegate-ipc-last-error-category">{phase9bDelegateTaskIpcState.lastErrorCategory}</span>
-      </div>
-      <aside className="side-rail" aria-label="主要导航">
-        <div className="brand-mark" aria-label="Jarvis">J</div>
-        <nav className="primary-nav">
-          <button className="nav-item is-active" type="button" aria-current="page" aria-label="助手" onClick={() => scrollToPanel("assistant-panel")}>
-            <Icon name="assistant" />
-            <span>助手</span>
-          </button>
-          <button className="nav-item" type="button" aria-label="会话" onClick={() => scrollToPanel("conversation-panel")}>
-            <Icon name="conversation" />
-            <span>会话</span>
-          </button>
-          <button className="nav-item" type="button" aria-label="任务" onClick={() => scrollToPanel("task-panel")}>
-            <Icon name="tasks" />
-            <span>任务</span>
-            {tasks.length > 0 ? <small>{tasks.length}</small> : null}
-          </button>
-          <button className="nav-item" type="button" aria-label="审批" onClick={() => scrollToPanel("approval-panel")}>
-            <Icon name="approvals" />
-            <span>审批</span>
-            {approvals.length > 0 ? <small className="is-alert">{approvals.length}</small> : null}
-          </button>
-          <button className="nav-item" type="button" aria-label="设置" onClick={() => scrollToPanel("system-panel")}>
-            <Icon name="settings" />
-            <span>设置</span>
-          </button>
-        </nav>
-        <div className="side-footer">
-          <div className="avatar" aria-hidden="true">H</div>
-          <span className={`presence-dot is-${backendConnectionState}`} />
+    <ConfigProvider
+      locale={zhCN}
+      theme={{
+        algorithm: resolvedTheme === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm,
+        token: {
+          colorPrimary: resolvedTheme === "dark" ? "#4F7CFF" : "#3B66F5",
+          borderRadius: 10,
+          fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif'
+        }
+      }}
+    >
+      <main className="jarvis-shell" data-theme={resolvedTheme}>
+        <div className="sr-only" aria-live="polite" aria-atomic="true">{actionAnnouncement}</div>
+        <div className="sr-only" aria-hidden="true">
+          <span data-testid="phase9b-app-status">{phase9bAppState}</span>
+          <span data-testid="phase9b-realtime-status">{phase9bRealtimeState}</span>
+          <span data-testid="phase9b-realtime-remote-track-count">{remoteTrackCount}</span>
+          {conversation ? <span data-testid="phase9b-conversation-id">{conversation.id}</span> : null}
+          <span data-testid="phase9b-message-count">{boundedPhase9bCount(conversation?.messageCount ?? 0)}</span>
+          <span data-testid="phase9b-task-count">{boundedPhase9bCount(tasks.length)}</span>
+          <span data-testid="phase9b-terminal-task-count">{boundedPhase9bCount(terminalTasks.length)}</span>
+          <span data-testid="phase9b-terminal-task-id">{terminalTasks[0]?.taskId ?? ""}</span>
+          <span data-testid="phase9b-terminal-task-status">{terminalTasks[0]?.status ?? ""}</span>
+          <span data-testid="phase9b-artifact-count">{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
+          <span data-testid="phase9b-artifact-restore-status">{artifactRestoreStatus}</span>
+          <span data-testid="phase9b-notification-count">{boundedPhase9bCount(notifications.length)}</span>
+          <span data-testid="phase9b-completed-notification-count">{boundedPhase9bCount(notifications.filter(item => item.type === "task.completed").length)}</span>
+          <span data-testid="phase9b-approval-count">{boundedPhase9bCount(approvals.length)}</span>
+          <span data-testid="phase9b-device-status">{phase9bDeviceState(device)}</span>
+          <span data-testid="phase9b-codex-task-status">{phase9bTaskStateValue}</span>
+          <span data-testid="phase9b-user-input-status">{phase9bUserInputState}</span>
+          <span data-testid="phase9b-approval-status">{phase9bApprovalState}</span>
+          <span data-testid="phase9b-signalr-status">{backendConnectionState}</span>
+          <span data-testid="phase9b-delegate-tool-advertised">{delegateObservation?.delegateToolAdvertised ?? "unavailable"}</span>
+          <span data-testid="phase9b-delegate-text-response-count">{delegateObservation?.delegateTextResponseCount ?? "unavailable"}</span>
+          <span data-testid="phase9b-delegate-tool-response-count">{delegateObservation?.delegateToolResponseCount ?? "unavailable"}</span>
+          <span data-testid="phase9b-delegate-sdk-call-count">{delegateObservation?.delegateSdkCallCount ?? "unavailable"}</span>
+          <span data-testid="phase9b-delegate-ipc-start-count">{phase9bDelegateTaskIpcState.startCount}</span>
+          <span data-testid="phase9b-delegate-ipc-success-count">{phase9bDelegateTaskIpcState.successCount}</span>
+          <span data-testid="phase9b-delegate-ipc-error-count">{phase9bDelegateTaskIpcState.errorCount}</span>
+          <span data-testid="phase9b-delegate-ipc-last-error-category">{phase9bDelegateTaskIpcState.lastErrorCategory}</span>
         </div>
-      </aside>
 
-      <section className="workspace" id="assistant-panel">
-        <header className="workspace-header">
-          <div>
-            <p className="eyebrow">JARVIS / PERSONAL ASSISTANT</p>
-            <p className="workspace-context">{conversation?.title ?? "新的对话"}</p>
-          </div>
-          <div className="header-actions">
+        <aside className="side-rail" aria-label="主要导航">
+          <div className="brand-mark" aria-label="Jarvis">J</div>
+          <nav className="primary-nav" aria-label="主要导航">
             <button
-              className="icon-button notification-button"
+              className={`nav-item ${activeNav === "assistant" ? "is-active" : ""}`}
               type="button"
-              aria-label={`通知 ${notifications.length}`}
-              onClick={() => scrollToPanel("notification-panel")}
+              aria-current={activeNav === "assistant" ? "page" : undefined}
+              aria-label="助手"
+              onClick={() => navigateTo("assistant", "assistant-panel")}
             >
-              <Icon name="bell" />
-              {notifications.length > 0 ? <span>{notifications.length}</span> : null}
+              <Icon name="assistant" size={18} />
+              <span>中枢</span>
             </button>
-            <DesktopRealtimeRetryControls
+            <button
+              className={`nav-item ${activeNav === "conversation" ? "is-active" : ""}`}
+              type="button"
+              aria-current={activeNav === "conversation" ? "page" : undefined}
+              aria-label="会话"
+              onClick={() => navigateTo("conversation", "conversation-panel")}
+            >
+              <Icon name="conversation" size={18} />
+              <span>记录</span>
+            </button>
+            <button
+              className={`nav-item ${activeNav === "tasks" ? "is-active" : ""}`}
+              type="button"
+              aria-current={activeNav === "tasks" ? "page" : undefined}
+              aria-label="任务"
+              onClick={() => navigateTo("tasks", "task-panel")}
+            >
+              <Icon name="tasks" size={18} />
+              <span>任务</span>
+              {tasks.length > 0 ? <small>{tasks.length}</small> : null}
+            </button>
+            <button
+              className={`nav-item ${activeNav === "approvals" ? "is-active" : ""}`}
+              type="button"
+              aria-current={activeNav === "approvals" ? "page" : undefined}
+              aria-label="审批"
+              onClick={() => navigateTo("approvals", "approval-panel")}
+            >
+              <Icon name="approvals" size={18} />
+              <span>审批</span>
+              {approvals.length > 0 ? <small className="is-alert">{approvals.length}</small> : null}
+            </button>
+            <button
+              className={`nav-item ${activeNav === "settings" ? "is-active" : ""}`}
+              type="button"
+              aria-current={activeNav === "settings" ? "page" : undefined}
+              aria-label="设置"
+              onClick={() => navigateTo("settings", "system-panel")}
+            >
+              <Icon name="settings" size={18} />
+              <span>设置</span>
+            </button>
+          </nav>
+
+          <div className="side-footer">
+            <button
+              type="button"
+              className="theme-toggle-btn"
+              aria-label={resolvedTheme === "dark" ? "切换浅色主题" : "切换深色主题"}
+              onClick={toggleTheme}
+            >
+              {resolvedTheme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+            <div className="avatar-badge" aria-hidden="true">
+              <div className="avatar">H</div>
+              <span className={`presence-dot is-${backendConnectionState}`} />
+            </div>
+          </div>
+        </aside>
+
+        <section className="workspace" id="assistant-panel">
+          {activeView === "settings" ? (
+            <SettingsView
+              activeTab={settingsTab}
+              onTabChange={setSettingsTab}
+              onClose={() => {
+                setActiveView("workspace");
+                setActiveNav("assistant");
+              }}
+              themePreference={themePreference}
+              resolvedTheme={resolvedTheme}
+              onThemePreferenceChange={updateThemePreference}
+              emailAccounts={emailAccounts}
+              emailBusyProvider={emailBusyProvider}
+              emailNotice={emailNotice}
+              emailMonitor={emailMonitor}
+              monitorBusy={monitorBusy}
+              monitorNotice={monitorNotice}
+              vipInput={vipInput}
+              keywordInput={keywordInput}
+              onVipInputChange={setVipInput}
+              onKeywordInputChange={setKeywordInput}
+              onRefreshEmailAccounts={() => void refreshEmailAccounts()}
+              onConnectEmailAccount={provider => void connectEmailAccount(provider)}
+              onDisconnectEmailAccount={provider => void disconnectEmailAccount(provider)}
+              onSaveEmailMonitorSettings={patch => void saveEmailMonitorSettings(patch)}
+              onRunEmailMonitorNow={() => void runEmailMonitorNow()}
+              workspaceRoot={workspaceRoot}
+              allowWriteFiles={allowWriteFiles}
+              allowRunCommands={allowRunCommands}
+              canSelectWorkspaceDirectory={typeof window.jarvis.selectWorkspaceDirectory === "function"}
+              onSelectWorkspaceDirectory={() => void selectWorkspaceDirectory()}
+              onClearWorkspaceDirectory={() => {
+                setWorkspaceRoot(undefined);
+                setAllowWriteFiles(false);
+                setAllowRunCommands(false);
+              }}
+              onAllowWriteFilesChange={setAllowWriteFiles}
+              onAllowRunCommandsChange={setAllowRunCommands}
               status={status}
               wakeState={wakeState}
-              hasController={Boolean(controller.current)}
-              persistenceRetryReason={persistenceRetryReason}
-              persistenceAction={getActionState("realtime-retry-persistence")}
-              wakeAction={getActionState("realtime-retry-wake")}
-              onRetryPersistence={() => void requestRetryPersistence()}
-              onRetryWake={() => void requestRetryWakeWord()}
+              wakeLabel={wakeLabel}
+              device={device}
+              conversation={conversation ? {
+                id: conversation.id,
+                title: conversation.title,
+                messageCount: conversation.messageCount
+              } : undefined}
+              recentConversations={recentConversations}
+              onConnectVoice={() => void requestConnect()}
+              onDisconnectVoice={() => void requestDisconnect()}
+              onCreateConversation={() => {
+                setActiveView("workspace");
+                setActiveNav("conversation");
+                void createConversation();
+              }}
+              onSelectConversation={conversationId => {
+                setConversationIdInput(conversationId);
+                setActiveView("workspace");
+                setActiveNav("conversation");
+                void loadConversation(conversationId);
+              }}
+              backendConnectionState={backendConnectionState}
+              diagnostics={diagnostics}
+              diagnosticsActionState={getActionState("diagnostics-refresh")}
+              onLoadDiagnostics={() => void loadDiagnostics()}
+              mobilePairing={mobilePairing}
+              creatingMobilePairing={creatingMobilePairing}
+              mobilePairingActionState={mobilePairingActionState}
+              onCreateMobilePairing={() => void createMobilePairing()}
+              version={version}
             />
-            <DesktopRealtimeConnectionControl
-              status={status}
-              connectAction={getActionState("realtime-connect")}
-              disconnectAction={getActionState("realtime-disconnect")}
-              onConnect={() => void requestConnect()}
-              onDisconnect={() => void requestDisconnect()}
-            />
-            <details className="session-menu">
-              <summary data-testid="phase9b-conversation-menu" aria-label="会话选项"><Icon name="chevron" /></summary>
-              <div className="session-popover">
-                <div className="session-popover-heading">
-                  <strong>会话</strong>
+          ) : (
+            <>
+              <header className="workspace-hud">
+                <div className="hud-identity">
+                  <div className="hud-title-row">
+                    <span className="hud-title">Jarvis</span>
+                    <span className={`hud-live-status is-${backendConnectionState}`}>
+                      <i aria-hidden="true" /> 常驻运行中
+                    </span>
+                  </div>
+                  <div className="hud-meta-row">
+                    <span className="workspace-context">{conversation?.title ?? "常驻中枢"}</span>
+                    {device ? <span className="device-label">{desktopDeviceAudioLabel(device)}</span> : null}
+                  </div>
+                </div>
+
+                <button
+                  className={`voice-presence is-${status} is-${wakeState}`}
+                  data-wake-state={wakeState}
+                  type="button"
+                  onClick={toggleMicrophone}
+                  aria-label={status === "connected" ? wakeLabel : "连接 Realtime"}
+                >
+                  <span className="voice-orb"><Icon name="microphone" size={16} /></span>
+                  <span className="waveform" aria-hidden="true">
+                    {waveformHeights.map((height, index) => (
+                      <span key={`${height}-${index}`} style={{ height }} />
+                    ))}
+                  </span>
+                  <span className="voice-label" aria-live="polite">{wakeLabel}</span>
+                </button>
+
+                <div className="header-actions">
                   <button
+                    className="icon-button notification-button"
                     type="button"
-                    data-testid="phase9b-create-conversation"
-                    onClick={() => void createConversation()}
+                    aria-label={`通知 ${notifications.length}`}
+                    onClick={() => navigateTo("tasks", "notification-panel")}
                   >
-                    <Icon name="new" size={17} /> 新建
+                    <Icon name="bell" size={17} />
+                    {notifications.length > 0 ? <span>{notifications.length}</span> : null}
                   </button>
-                </div>
-                <label htmlFor="conversation-id">加载已有会话</label>
-                <div className="session-input-row">
-                  <input
-                    id="conversation-id"
-                    data-testid="phase9b-conversation-input"
-                    aria-label="Conversation ID"
-                    value={conversationIdInput}
-                    onChange={event => setConversationIdInput(event.target.value)}
-                    placeholder="Conversation ID"
+                  <DesktopRealtimeRetryControls
+                    status={status}
+                    wakeState={wakeState}
+                    hasController={Boolean(controller.current)}
+                    persistenceRetryReason={persistenceRetryReason}
+                    persistenceAction={getActionState("realtime-retry-persistence")}
+                    wakeAction={getActionState("realtime-retry-wake")}
+                    onRetryPersistence={() => void requestRetryPersistence()}
+                    onRetryWake={() => void requestRetryWakeWord()}
                   />
-                  <button
-                    type="button"
-                    data-testid="phase9b-load-conversation"
-                    onClick={() => void loadConversation()}
-                  >加载</button>
+                  <DesktopRealtimeConnectionControl
+                    status={status}
+                    connectAction={getActionState("realtime-connect")}
+                    disconnectAction={getActionState("realtime-disconnect")}
+                    onConnect={() => void requestConnect()}
+                    onDisconnect={() => void requestDisconnect()}
+                  />
+                  <details className="session-menu">
+                    <summary data-testid="phase9b-conversation-menu" aria-label="会话选项"><Icon name="chevron" size={17} /></summary>
+                    <div className="session-popover">
+                      <div className="session-popover-heading">
+                        <strong>上下文</strong>
+                        <button
+                          type="button"
+                          data-testid="phase9b-create-conversation"
+                          onClick={() => void createConversation()}
+                        >
+                          <Icon name="new" size={16} /> 新建
+                        </button>
+                      </div>
+                      <label htmlFor="conversation-id">加载已有上下文</label>
+                      <div className="session-input-row">
+                        <input
+                          id="conversation-id"
+                          data-testid="phase9b-conversation-input"
+                          aria-label="Conversation ID"
+                          value={conversationIdInput}
+                          onChange={event => setConversationIdInput(event.target.value)}
+                          placeholder="Conversation ID"
+                        />
+                        <button
+                          type="button"
+                          data-testid="phase9b-load-conversation"
+                          onClick={() => void loadConversation()}
+                        >加载</button>
+                      </div>
+                      {recentConversations.length > 0 ? (
+                        <div className="recent-conversations">
+                          <small>最近上下文</small>
+                          <ul>
+                            {recentConversations.slice(0, 8).map(item => (
+                              <li key={item.id}>
+                                <button
+                                  type="button"
+                                  className={conversation?.id === item.id ? "is-active" : ""}
+                                  onClick={() => {
+                                    setConversationIdInput(item.id);
+                                    void loadConversation(item.id);
+                                  }}
+                                >
+                                  <span>{item.title}</span>
+                                  <small>{item.messageCount}</small>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {conversation ? <small>{conversation.id}</small> : null}
+                    </div>
+                  </details>
                 </div>
-                {recentConversations.length > 0 ? (
-                  <div className="recent-conversations">
-                    <small>最近会话</small>
-                    <ul>
-                      {recentConversations.slice(0, 8).map(item => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            className={conversation?.id === item.id ? "is-active" : ""}
-                            onClick={() => {
-                              setConversationIdInput(item.id);
-                              void loadConversation(item.id);
-                            }}
-                          >
-                            <span>{item.title}</span>
-                            <small>{item.messageCount}</small>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+              </header>
+
+              <div className="conversation-scroll" ref={conversationScrollRef}>
+                {error ? (
+                  <div className="error-banner" role="alert">
+                    <span>{error}</span>
+                    <button type="button" onClick={() => setError(undefined)} aria-label="关闭错误提示">
+                      <Icon name="close" size={16} />
+                    </button>
                   </div>
                 ) : null}
-                {conversation ? <small>{conversation.id}</small> : null}
+
+                <section className="messages" id="conversation-panel" aria-label="Conversation messages">
+                  {hasMessages ? (
+                    <ol className="message-list">
+                      {conversation?.messages.map((message, index) => {
+                        const fromAssistant = message.role.toLowerCase() === "assistant";
+                        const timestampMs = fromAssistant
+                          ? (message.completedAtMs ?? message.startedAtMs)
+                          : (message.startedAtMs ?? message.completedAtMs);
+                        const formattedTime = formatMessageTimestamp(timestampMs);
+                        const previousMessage = index > 0 ? conversation?.messages[index - 1] : undefined;
+                        const duration = fromAssistant && previousMessage && previousMessage.role.toLowerCase() === "user"
+                          ? formatTurnDuration(previousMessage.startedAtMs ?? previousMessage.completedAtMs, timestampMs)
+                          : null;
+                        const statusText = messageStatusLabel(message.status);
+                        return (
+                          <li
+                            className={fromAssistant ? "is-assistant briefing-card" : "is-user command-entry"}
+                            key={message.id}
+                          >
+                            {fromAssistant ? (
+                              <>
+                                <div className="message-meta">
+                                  <span>Jarvis · 执行简报</span>
+                                  <div className="message-meta-right">
+                                    {formattedTime && timestampMs ? (
+                                      <time className="message-time" dateTime={new Date(timestampMs).toISOString()}>
+                                        {formattedTime}
+                                      </time>
+                                    ) : null}
+                                    {duration ? <span className="message-duration">耗时 {duration}</span> : null}
+                                    <small>{statusText}</small>
+                                  </div>
+                                </div>
+                                <MarkdownMessage content={message.text ?? "（无文字内容）"} />
+                              </>
+                            ) : (
+                              <div className="command-entry-row">
+                                <Terminal className="command-prompt-icon" size={16} aria-hidden="true" />
+                                <p>{message.text ?? "（无文字内容）"}</p>
+                                <div className="command-entry-meta">
+                                  {formattedTime && timestampMs ? (
+                                    <time className="message-time" dateTime={new Date(timestampMs).toISOString()}>
+                                      {formattedTime}
+                                    </time>
+                                  ) : null}
+                                  <small>{statusText}</small>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                      {pendingTurn && conversation && pendingTurn.conversationId === conversation.id ? (
+                        <>
+                          <li className="is-user command-entry is-pending" key={pendingTurn.userMessageId}>
+                            <div className="command-entry-row">
+                              <Terminal className="command-prompt-icon" size={16} aria-hidden="true" />
+                              <p>{pendingTurn.text}</p>
+                              <div className="command-entry-meta">
+                                <time className="message-time" dateTime={new Date(pendingTurn.sentAtMs).toISOString()}>
+                                  {formatMessageTimestamp(pendingTurn.sentAtMs)}
+                                </time>
+                                <small>已派发</small>
+                              </div>
+                            </div>
+                          </li>
+                          <li className="is-assistant briefing-card is-thinking" key={`${pendingTurn.userMessageId}-thinking`} aria-live="polite">
+                            <div className="message-meta">
+                              <span>Jarvis · 执行中</span>
+                              <div className="message-meta-right">
+                                <time className="message-time" dateTime={new Date(pendingTurn.sentAtMs).toISOString()}>
+                                  {formatMessageTimestamp(pendingTurn.sentAtMs)}
+                                </time>
+                                <span className="message-duration">
+                                  已耗时 {formatElapsedSeconds(pendingTurn.sentAtMs, pendingNowMs)}
+                                </span>
+                                <small>处理中…</small>
+                              </div>
+                            </div>
+                            <div className="message-thinking">
+                              <span className="thinking-dots" aria-hidden="true">
+                                <span />
+                                <span />
+                                <span />
+                              </span>
+                              <span>Jarvis 正在分析上下文并调用工具…</span>
+                            </div>
+                          </li>
+                        </>
+                      ) : null}
+                    </ol>
+                  ) : (
+                    <div className="empty-conversation">
+                      <p className="date-line">{timeGreeting}，Hobo · {currentDate}</p>
+                      <h1 id="assistant-heading">常驻工作台已就绪，请下达指令</h1>
+                      <Prompts
+                        className="command-prompts"
+                        items={[
+                          {
+                            key: "triage-email",
+                            icon: <Mail size={16} />,
+                            label: "整理今日未读邮件",
+                            description: "聚焦最紧急与较重要事项，自动过滤广告推广"
+                          },
+                          {
+                            key: "check-email",
+                            icon: <ShieldCheck size={16} />,
+                            label: "检查邮箱接入状态",
+                            description: "核对 OAuth 授权与定时巡检运行情况"
+                          },
+                          {
+                            key: "workspace-task",
+                            icon: <FolderOpen size={16} />,
+                            label: "总结当前工作区待办",
+                            description: "扫描项目进展并提取下一步行动项"
+                          }
+                        ]}
+                        onItemClick={info => {
+                          if (info.data.key === "triage-email") {
+                            setDraft("帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。");
+                          } else if (info.data.key === "check-email") {
+                            setDraft("检查当前 Outlook 和 Gmail 邮箱连接状态");
+                          } else {
+                            setDraft("总结当前工作区的待办事项和最近进展");
+                          }
+                        }}
+                      />
+                      <div className="empty-actions">
+                        <Button type="primary" className="empty-primary" icon={<Plus size={16} />} onClick={() => void createConversation()}>
+                          创建上下文
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </section>
               </div>
-            </details>
-          </div>
-        </header>
 
-        <div className="conversation-scroll" ref={conversationScrollRef}>
-          <section
-            className={`assistant-presence ${conversation ? "has-conversation" : ""}`}
-            aria-labelledby="assistant-heading"
-          >
-            <p className="date-line">{currentDate}</p>
-            <p className="greeting">晚上好，Hobo</p>
-            <h1 id="assistant-heading">有什么需要我处理？</h1>
-            <button
-              className={`voice-presence is-${status} is-${wakeState}`}
-              data-wake-state={wakeState}
-              type="button"
-              onClick={toggleMicrophone}
-              aria-label={status === "connected" ? wakeLabel : "连接 Realtime"}
-            >
-              <span className="waveform" aria-hidden="true">
-                {waveformHeights.map((height, index) => (
-                  <span key={`${height}-${index}`} style={{ height }} />
-                ))}
-              </span>
-              <span className="voice-orb"><Icon name="microphone" size={24} /></span>
-              <span className="waveform is-mirrored" aria-hidden="true">
-                {waveformHeights.map((height, index) => (
-                  <span key={`${height}-${index}`} style={{ height }} />
-                ))}
-              </span>
-            </button>
-            <p className="voice-label" aria-live="polite">{wakeLabel}</p>
-            {device ? <p className="device-label">{desktopDeviceAudioLabel(device)}</p> : null}
-          </section>
-
-          {error ? (
-            <div className="error-banner" role="alert">
-              <span>{error}</span>
-              <button type="button" onClick={() => setError(undefined)} aria-label="关闭错误提示">
-                <Icon name="close" size={17} />
-              </button>
-            </div>
-          ) : null}
-
-          <section className="messages" id="conversation-panel" aria-label="Conversation messages">
-            <div className="section-title-row">
-              <div>
-                <p className="section-kicker">当前会话</p>
-                <h2>{conversation?.title ?? "还没有开始对话"}</h2>
-              </div>
-              {conversation ? (
-                <span>
-                  {conversation.messageCount + (pendingTurn && pendingTurn.conversationId === conversation.id ? 1 : 0)} 条消息
-                </span>
-              ) : null}
-            </div>
-            {(conversation?.messages.length ?? 0) > 0 || (pendingTurn && conversation && pendingTurn.conversationId === conversation.id) ? (
-              <ol className="message-list">
-                {conversation?.messages.map(message => {
-                  const fromAssistant = message.role.toLowerCase() === "assistant";
-                  return (
-                    <li className={fromAssistant ? "is-assistant" : "is-user"} key={message.id}>
-                      <div className="message-meta">
-                        <span>{fromAssistant ? "JARVIS" : "你"}</span>
-                        <small>{message.status}</small>
-                      </div>
-                      {fromAssistant
-                        ? <MarkdownMessage content={message.text ?? "（无文字内容）"} />
-                        : <p>{message.text ?? "（无文字内容）"}</p>}
-                    </li>
-                  );
-                })}
-                {pendingTurn && conversation && pendingTurn.conversationId === conversation.id ? (
-                  <>
-                    <li className="is-user is-pending" key={pendingTurn.userMessageId}>
-                      <div className="message-meta">
-                        <span>你</span>
-                        <small>已发送</small>
-                      </div>
-                      <p>{pendingTurn.text}</p>
-                    </li>
-                    <li className="is-assistant is-thinking" key={`${pendingTurn.userMessageId}-thinking`} aria-live="polite">
-                      <div className="message-meta">
-                        <span>JARVIS</span>
-                        <small>处理中…</small>
-                      </div>
-                      <div className="message-thinking">
-                        <span className="thinking-dots" aria-hidden="true">
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                        <span>Jarvis 正在思考并调用工具…</span>
-                      </div>
-                    </li>
-                  </>
-                ) : null}
-              </ol>
-            ) : (
-              <div className="empty-conversation">
-                <p>从一个问题开始，或说“贾维斯”唤醒语音。</p>
-                <button type="button" onClick={() => void createConversation()}>
-                  <Icon name="new" size={17} /> 创建会话
-                </button>
-              </div>
-            )}
-          </section>
-        </div>
-
-        <footer className="composer-wrap">
-          <div className="agent-toolbar">
-            <div className="agent-toolbar-group">
-              <span className={`agent-mode-pill ${textTurnInFlight ? "is-busy" : status === "connected" ? "is-voice" : "is-text"}`}>
-                {textTurnInFlight
-                  ? "Agent 处理中…"
-                  : status === "connected"
-                    ? "语音 + 文本在线"
-                    : "纯文本 Agent 就绪"}
-              </span>
-              <button
-                type="button"
-                className="agent-chip"
-                onClick={() => setDraft("帮我整理今天 Outlook 和 Gmail 的未读邮件，按紧急待办、需回复、仅知悉、可归档分类，并标出截止时间。")}
-              >
-                整理未读邮件
-              </button>
-              <button
-                type="button"
-                className="agent-chip"
-                onClick={() => setDraft("检查当前 Outlook 和 Gmail 邮箱连接状态")}
-              >
-                检查邮箱连接
-              </button>
-            </div>
-            <div className="agent-toolbar-group">
-              {typeof window.jarvis.selectWorkspaceDirectory === "function" ? (
-                <button
-                  type="button"
-                  className="agent-chip"
-                  onClick={() => void selectWorkspaceDirectory()}
-                >
-                  {workspaceRoot ? `目录：${workspaceLabel(workspaceRoot)}` : "选择工作目录"}
-                </button>
-              ) : null}
-              {workspaceRoot ? (
-                <>
-                  <label className="agent-toggle">
+              <footer className="composer-wrap">
+                <div className="composer-dock">
+                  <form className="composer" onSubmit={event => { event.preventDefault(); void sendTyped(); }}>
                     <input
-                      type="checkbox"
-                      checked={allowWriteFiles}
-                      onChange={event => setAllowWriteFiles(event.target.checked)}
+                      aria-label="Typed message"
+                      data-testid="phase9b-fixture-input"
+                      value={draft}
+                      onChange={event => setDraft(event.target.value)}
+                      placeholder="直接下达指令或输入 /task 派发后台任务…"
                     />
-                    可写(需审批)
-                  </label>
-                  <label className="agent-toggle">
-                    <input
-                      type="checkbox"
-                      checked={allowRunCommands}
-                      onChange={event => setAllowRunCommands(event.target.checked)}
-                    />
-                    命令(需审批)
-                  </label>
-                  <button
-                    type="button"
-                    className="agent-chip"
-                    onClick={() => {
-                      setWorkspaceRoot(undefined);
-                      setAllowWriteFiles(false);
-                      setAllowRunCommands(false);
-                    }}
-                  >
-                    清除目录
+                    <button
+                      className={`composer-mic ${!muted ? "is-listening" : ""}`}
+                      type="button"
+                      onClick={toggleMicrophone}
+                      disabled={status !== "connected"}
+                      aria-label={muted ? "唤醒麦克风" : "关闭麦克风"}
+                    >
+                      <Icon name="microphone" size={18} />
+                    </button>
+                    <button
+                      className="composer-send"
+                      data-testid="phase9b-send-fixture"
+                      type="submit"
+                      disabled={!canSendTextMessage(
+                        Boolean(conversation),
+                        status,
+                        connectGate.current?.isRunning ?? false,
+                        textTurnInFlight,
+                        typeof window.jarvis.sendTextTurn === "function"
+                      ) || !draft.trim()}
+                      aria-label="发送文字"
+                    >
+                      <Icon name="send" size={17} />
+                    </button>
+                  </form>
+                  <div className="agent-toolbar">
+                    <div className="agent-toolbar-group">
+                      <span className={`agent-mode-indicator ${textTurnInFlight ? "is-busy" : status === "connected" ? "is-voice" : "is-text"}`}>
+                        <i aria-hidden="true" />
+                        {textTurnInFlight
+                          ? "Agent 处理中…"
+                          : status === "connected"
+                            ? "语音 + 文本在线"
+                            : "纯文本 Agent 就绪"}
+                      </span>
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        onClick={() => setDraft("帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。")}
+                      >
+                        整理未读邮件
+                      </button>
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        onClick={() => setDraft("检查当前 Outlook 和 Gmail 邮箱连接状态")}
+                      >
+                        检查邮箱连接
+                      </button>
+                    </div>
+                    <div className="agent-toolbar-group">
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        onClick={() => openSettings(workspaceRoot ? "workspace" : "email")}
+                      >
+                        {workspaceRoot ? `目录：${workspaceLabel(workspaceRoot)}` : "偏好设置"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="composer-note">
+                  <span>纯文本直接执行已就绪，输入 /task 任务描述 可直派后台任务</span>
+                  <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
+                    停止回答
                   </button>
-                </>
-              ) : null}
-            </div>
-          </div>
-          <form className="composer" onSubmit={event => { event.preventDefault(); void sendTyped(); }}>
-            <input
-              aria-label="Typed message"
-              data-testid="phase9b-fixture-input"
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              placeholder="直接输入任务或消息（无需开启语音，例如：帮我整理未读邮件）…"
-            />
-            <button
-              className={`composer-mic ${!muted ? "is-listening" : ""}`}
-              type="button"
-              onClick={toggleMicrophone}
-              disabled={status !== "connected"}
-              aria-label={muted ? "唤醒麦克风" : "关闭麦克风"}
-            >
-              <Icon name="microphone" size={21} />
-            </button>
-            <button
-              className="composer-send"
-              data-testid="phase9b-send-fixture"
-              type="submit"
-              disabled={!canSendTextMessage(
-                Boolean(conversation),
-                status,
-                connectGate.current?.isRunning ?? false,
-                textTurnInFlight,
-                typeof window.jarvis.sendTextTurn === "function"
-              ) || !draft.trim()}
-              aria-label="发送文字"
-            >
-              <Icon name="send" size={20} />
-            </button>
-          </form>
-          <div className="composer-note">
-            <span>纯文本直接对话已就绪；输入 /task 任务描述 可直派后台任务（语音为可选项）</span>
-            <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
-              停止回答
-            </button>
-          </div>
-        </footer>
-      </section>
+                </div>
+              </footer>
+            </>
+          )}
+        </section>
 
       <aside className="action-center" aria-label="行动中心">
         <header className="action-header">
-          <div>
-            <p className="section-kicker">CONTROL PANEL</p>
-            <h2>行动中心</h2>
+          <h2>行动中心</h2>
+          <div className="action-header-meta">
+            <span className={`control-status is-${backendConnectionState}`}>
+              <i aria-hidden="true" /> {backendConnectionState === "connected" ? "已连接" : backendConnectionState}
+            </span>
+            <button type="button" className="toolbar-action" onClick={() => openSettings("email")}>
+              设置
+            </button>
           </div>
-          <span className={`control-status is-${backendConnectionState}`}>
-            <i /> {backendConnectionState === "connected" ? "已连接" : backendConnectionState}
-          </span>
         </header>
 
         <div className="action-scroll">
-          {emailAccounts.length > 0 ? (
-            <section className="action-section email-accounts-section" id="email-panel" aria-label="Email Accounts">
-              <div className="action-section-title">
-                <h3>邮箱接入</h3>
-                <button type="button" className="text-action" onClick={() => void refreshEmailAccounts()}>
-                  刷新
-                </button>
-              </div>
-              <div className="email-account-list">
-                {emailAccounts.map(account => {
-                  const label = account.provider === "outlook" ? "Outlook" : "Gmail";
-                  const busy = emailBusyProvider === account.provider;
-                  return (
-                    <article className="email-account-item" key={account.provider}>
-                      <div className="email-account-meta">
-                        <strong>{label}</strong>
-                        <small>
-                          {account.connected
-                            ? `已接入：${account.displayAddress ?? label}`
-                            : account.oauthReady
-                              ? "未接入（点击一键浏览器授权）"
-                              : "未接入（待后端配置应用 ClientId）"}
-                        </small>
-                      </div>
-                      <div className="email-account-actions">
-                        {account.connected ? (
-                          <button
-                            type="button"
-                            className="text-action"
-                            disabled={busy}
-                            onClick={() => void disconnectEmailAccount(account.provider)}
-                          >
-                            {busy ? "处理中…" : "断开"}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="agent-chip"
-                            disabled={busy}
-                            onClick={() => void connectEmailAccount(account.provider)}
-                          >
-                            {busy ? "打开中…" : `连接 ${label}`}
-                          </button>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-              {emailNotice ? <p className="email-account-note">{emailNotice}</p> : null}
-              {emailMonitor ? (
-                <div className="email-monitor-box">
-                  <div className="email-monitor-head">
-                    <strong>重要邮件定时巡检</strong>
-                    <button
-                      type="button"
-                      className="agent-chip"
-                      disabled={monitorBusy}
-                      onClick={() => void runEmailMonitorNow()}
-                    >
-                      {monitorBusy ? "巡检中…" : "立即巡检"}
-                    </button>
-                  </div>
-                  <div className="email-monitor-controls">
-                    <label className="agent-toggle">
-                      <input
-                        type="checkbox"
-                        checked={emailMonitor.enabled}
-                        disabled={monitorBusy}
-                        onChange={event => void saveEmailMonitorSettings({ enabled: event.target.checked })}
-                      />
-                      启用定时
-                    </label>
-                    <select
-                      aria-label="巡检频率"
-                      value={emailMonitor.intervalMinutes}
-                      disabled={monitorBusy || !emailMonitor.enabled}
-                      onChange={event => void saveEmailMonitorSettings({ intervalMinutes: Number(event.target.value) })}
-                    >
-                      <option value={5}>每 5 分钟</option>
-                      <option value={10}>每 10 分钟</option>
-                      <option value={15}>每 15 分钟</option>
-                      <option value={30}>每 30 分钟</option>
-                      <option value={60}>每 60 分钟</option>
-                    </select>
-                    <label className="agent-toggle">
-                      <input
-                        type="checkbox"
-                        checked={emailMonitor.useAiClassification}
-                        disabled={monitorBusy}
-                        onChange={event => void saveEmailMonitorSettings({ useAiClassification: event.target.checked })}
-                      />
-                      AI 识别
-                    </label>
-                  </div>
-                  {emailMonitor.lastSummary ? (
-                    <small className="email-monitor-status">
-                      {emailMonitor.lastCheckedAtMs
-                        ? `${new Date(emailMonitor.lastCheckedAtMs).toLocaleTimeString("zh-CN", { hour12: false })} · `
-                        : ""}
-                      {emailMonitor.lastSummary}
-                    </small>
-                  ) : null}
-                  {emailMonitor.lastError ? <small className="email-monitor-error">{emailMonitor.lastError}</small> : null}
-                  {monitorNotice ? <p className="email-account-note">{monitorNotice}</p> : null}
-                  <details className="email-monitor-rules">
-                    <summary>VIP 发件人与关键词规则</summary>
-                    <label>
-                      <span>VIP 发件人（逗号分隔，命中直接紧急提醒）</span>
-                      <input
-                        value={vipInput}
-                        onChange={event => setVipInput(event.target.value)}
-                        placeholder="如 boss@company.com, @client.com"
-                      />
-                    </label>
-                    <label>
-                      <span>重要关键词（逗号分隔）</span>
-                      <input
-                        value={keywordInput}
-                        onChange={event => setKeywordInput(event.target.value)}
-                        placeholder="如 合同, 发票, 截止, Offer"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="agent-chip"
-                      disabled={monitorBusy}
-                      onClick={() => void saveEmailMonitorSettings({
-                        vipSenders: parseRuleTextList(vipInput),
-                        importantKeywords: parseRuleTextList(keywordInput)
-                      })}
-                    >
-                      保存规则
-                    </button>
-                  </details>
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="action-section" id="task-panel" aria-label="Task Center">
-            <div className="action-section-title">
-              <h3>进行中的任务</h3>
-              <span>{tasks.length}</span>
-            </div>
-            {tasks.length > 0 ? (
-              <div className="task-list">
-                {tasks.map(task => (
-                  <article className={`task-item is-${task.status}`} key={task.id}>
-                    <div className="task-heading">
-                      <span className="task-icon"><Icon name="tasks" size={18} /></span>
-                      <div>
-                        <strong>{task.goal ?? task.id}</strong>
-                        <small>{taskStatusLabel(task.status)}</small>
-                      </div>
-                      <Icon name="chevron" size={16} />
-                    </div>
-                    {task.status === "running" ? <div className="activity-line" aria-hidden="true"><span /></div> : null}
-                    {task.progressSummary || task.resultSummary ? (
-                      <p className="task-summary">{task.progressSummary ?? task.resultSummary}</p>
-                    ) : null}
-                    {task.pendingUserInput ? (
-                      <TaskUserInputForm
-                        task={task}
-                        onSubmitted={() => refreshFeed(conversation?.id)}
-                        onReconcile={() => reconcileTaskInput(task.id, task.pendingUserInput!.requestId)}
-                        onError={reason => setError(desktopActionMessage(reason))}
-                        runAction={runAction}
-                        getActionState={getActionState}
-                      />
-                    ) : null}
-                    {task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled" ? (
-                      <button
-                        data-testid="phase9b-cancel-task"
-                        className="text-action"
-                        type="button"
-                        disabled={actionUnavailable(getActionState(`task-cancel:${task.id}`))}
-                        aria-busy={getActionState(`task-cancel:${task.id}`)?.status === "pending"}
-                        onClick={() => void cancelTask(task.id)}
-                      >
-                        {actionButtonLabel(getActionState(`task-cancel:${task.id}`), "取消任务", "重试取消")}
-                      </button>
-                    ) : null}
-                    <ActionFeedback state={getActionState(`task-cancel:${task.id}`)} />
-                  </article>
-                ))}
-              </div>
-            ) : <p className="empty-state">没有正在执行的任务</p>}
-          </section>
-
-          {terminalTasks.length > 0 ? (
-            <section className="action-section terminal-task-section" aria-label="Completed Tasks" data-testid="phase9b-terminal-task-section">
-              <div className="action-section-title">
-                <h3>已结束的任务</h3>
-                <span data-testid="phase9b-terminal-task-count">{boundedPhase9bCount(terminalTasks.length)}</span>
-              </div>
-              <div className="terminal-task-list" data-testid="phase9b-terminal-task-list">
-                {terminalTasks.map(task => (
-                  <article className={`terminal-task-item is-${task.status}`} key={task.taskId} data-testid="phase9b-terminal-task">
-                    <div className="task-heading">
-                      <span className="task-icon"><Icon name="tasks" size={18} /></span>
-                      <div>
-                        {task.goal ? <p className="terminal-task-goal">{task.goal}</p> : null}
-                        <strong data-testid="phase9b-terminal-task-id">{task.taskId}</strong>
-                        <small data-testid="phase9b-terminal-task-status">{task.status}</small>
-                      </div>
-                    </div>
-                    {task.resultSummary ? (
-                      <p className="task-summary">{task.resultSummary}</p>
-                    ) : task.errorMessage ? (
-                      <p className="task-summary">{task.errorMessage}</p>
-                    ) : null}
-                  </article>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {artifacts.length > 0 || artifactRestoreStatus === "partial" ? (
-              <section className="action-section artifact-section" aria-label="Task Artifacts" data-testid="phase9b-artifact-section">
-              <div className="action-section-title">
-                <h3>任务产物</h3>
-                <span>{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
-              </div>
-              {artifactRestoreStatus === "partial" ? (
-                <p className="artifact-restore-note" data-testid="phase9b-artifact-restore-notice">恢复尚不完整，请稍后重试。</p>
-              ) : null}
-              <div className="artifact-list">
-                {artifacts.map(task => (
-                  <article className="artifact-task" key={task.taskId} data-testid="phase9b-artifact-task">
-                    <div className="task-heading">
-                      <span className="task-icon"><Icon name="tasks" size={18} /></span>
-                      <div>
-                        <strong>{task.taskId}</strong>
-                        <small>{task.status}</small>
-                      </div>
-                    </div>
-                    <ul className="artifact-manifest">
-                      {task.artifacts.map(artifact => (
-                        <li key={`${artifact.sha256}:${artifact.size}:${artifact.contentType}`}>
-                          <span data-testid="phase9b-artifact-sha256">{artifact.sha256}</span>
-                          <small><span data-testid="phase9b-artifact-size">{artifact.size}</span> bytes · <span data-testid="phase9b-artifact-content-type">{artifact.contentType}</span></small>
-                        </li>
-                      ))}
-                    </ul>
-                  </article>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
           <section className="action-section approvals-section" id="approval-panel" aria-label="Approval Requests">
             <div className="action-section-title">
               <h3>待审批</h3>
@@ -2869,7 +2928,7 @@ export function App() {
                   return (
                     <article className="approval-item" key={approval.id}>
                       <div className="approval-heading">
-                        <span><Icon name="approvals" size={19} /></span>
+                        <span><Icon name="approvals" size={18} /></span>
                         <div>
                           <strong>{approvalKindLabel(approval.kind)}</strong>
                           <small>需要你的明确决定</small>
@@ -2904,6 +2963,56 @@ export function App() {
                 })}
               </div>
             ) : <p className="empty-state">当前没有待审批操作</p>}
+          </section>
+
+          <section className="action-section" id="task-panel" aria-label="Task Center">
+            <div className="action-section-title">
+              <h3>进行中的任务</h3>
+              <span>{tasks.length}</span>
+            </div>
+            {tasks.length > 0 ? (
+              <div className="task-list">
+                {tasks.map(task => (
+                  <article className={`task-item is-${task.status}`} key={task.id}>
+                    <div className="task-heading">
+                      <span className="task-icon"><Icon name="tasks" size={16} /></span>
+                      <div>
+                        <strong>{task.goal ?? task.id}</strong>
+                        <small>{taskStatusLabel(task.status)}</small>
+                      </div>
+                      <Icon name="chevron" size={15} />
+                    </div>
+                    {task.status === "running" ? <div className="activity-line" aria-hidden="true"><span /></div> : null}
+                    {task.progressSummary || task.resultSummary ? (
+                      <p className="task-summary">{task.progressSummary ?? task.resultSummary}</p>
+                    ) : null}
+                    {task.pendingUserInput ? (
+                      <TaskUserInputForm
+                        task={task}
+                        onSubmitted={() => refreshFeed(conversation?.id)}
+                        onReconcile={() => reconcileTaskInput(task.id, task.pendingUserInput!.requestId)}
+                        onError={reason => setError(desktopActionMessage(reason))}
+                        runAction={runAction}
+                        getActionState={getActionState}
+                      />
+                    ) : null}
+                    {task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled" ? (
+                      <button
+                        data-testid="phase9b-cancel-task"
+                        className="text-action"
+                        type="button"
+                        disabled={actionUnavailable(getActionState(`task-cancel:${task.id}`))}
+                        aria-busy={getActionState(`task-cancel:${task.id}`)?.status === "pending"}
+                        onClick={() => void cancelTask(task.id)}
+                      >
+                        {actionButtonLabel(getActionState(`task-cancel:${task.id}`), "取消任务", "重试取消")}
+                      </button>
+                    ) : null}
+                    <ActionFeedback state={getActionState(`task-cancel:${task.id}`)} />
+                  </article>
+                ))}
+              </div>
+            ) : <p className="empty-state">没有正在执行的任务</p>}
           </section>
 
           <section className="action-section" id="notification-panel" aria-label="Notifications">
@@ -2967,6 +3076,67 @@ export function App() {
             ) : <p className="empty-state">没有未读通知</p>}
           </section>
 
+          {terminalTasks.length > 0 ? (
+            <section className="action-section terminal-task-section" aria-label="Completed Tasks" data-testid="phase9b-terminal-task-section">
+              <div className="action-section-title">
+                <h3>已结束的任务</h3>
+                <span data-testid="phase9b-terminal-task-count">{boundedPhase9bCount(terminalTasks.length)}</span>
+              </div>
+              <div className="terminal-task-list" data-testid="phase9b-terminal-task-list">
+                {terminalTasks.map(task => (
+                  <article className={`terminal-task-item is-${task.status}`} key={task.taskId} data-testid="phase9b-terminal-task">
+                    <div className="task-heading">
+                      <span className="task-icon"><Icon name="tasks" size={16} /></span>
+                      <div>
+                        {task.goal ? <p className="terminal-task-goal">{task.goal}</p> : null}
+                        <strong data-testid="phase9b-terminal-task-id">{task.taskId}</strong>
+                        <small data-testid="phase9b-terminal-task-status">{task.status}</small>
+                      </div>
+                    </div>
+                    {task.resultSummary ? (
+                      <p className="task-summary">{task.resultSummary}</p>
+                    ) : task.errorMessage ? (
+                      <p className="task-summary">{task.errorMessage}</p>
+                    ) : null}
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {artifacts.length > 0 || artifactRestoreStatus === "partial" ? (
+            <section className="action-section artifact-section" aria-label="Task Artifacts" data-testid="phase9b-artifact-section">
+              <div className="action-section-title">
+                <h3>任务产物</h3>
+                <span>{boundedPhase9bCount(artifacts.reduce((count, task) => count + task.artifacts.length, 0))}</span>
+              </div>
+              {artifactRestoreStatus === "partial" ? (
+                <p className="artifact-restore-note" data-testid="phase9b-artifact-restore-notice">恢复尚不完整，请稍后重试。</p>
+              ) : null}
+              <div className="artifact-list">
+                {artifacts.map(task => (
+                  <article className="artifact-task" key={task.taskId} data-testid="phase9b-artifact-task">
+                    <div className="task-heading">
+                      <span className="task-icon"><Icon name="tasks" size={16} /></span>
+                      <div>
+                        <strong>{task.taskId}</strong>
+                        <small>{task.status}</small>
+                      </div>
+                    </div>
+                    <ul className="artifact-manifest">
+                      {task.artifacts.map(artifact => (
+                        <li key={`${artifact.sha256}:${artifact.size}:${artifact.contentType}`}>
+                          <span data-testid="phase9b-artifact-sha256">{artifact.sha256}</span>
+                          <small><span data-testid="phase9b-artifact-size">{artifact.size}</span> bytes · <span data-testid="phase9b-artifact-content-type">{artifact.contentType}</span></small>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           <section className="action-section system-section" id="system-panel" aria-label="系统状态">
             <div className="action-section-title">
               <h3>系统</h3>
@@ -2978,7 +3148,7 @@ export function App() {
                   || getActionState("diagnostics-refresh")?.status === "terminal"}
                 aria-busy={getActionState("diagnostics-refresh")?.status === "pending"}
               >
-                <Icon name="diagnostics" size={16} />
+                <Icon name="diagnostics" size={15} />
                 {actionButtonLabel(getActionState("diagnostics-refresh"), "运行诊断", "重试诊断")}
               </button>
             </div>
@@ -3004,7 +3174,7 @@ export function App() {
           <section className="action-section pairing-section" aria-label="Mobile Pairing">
             <div className="action-section-title">
               <h3>移动端配对</h3>
-              <Icon name="link" size={17} />
+              <Icon name="link" size={16} />
             </div>
             <p>生成一次性配对码，连接你的手机。</p>
             <button
@@ -3034,7 +3204,6 @@ export function App() {
       {popupNotification ? (
         <aside className="notification-toast" role="dialog" aria-label="Notification popup" aria-live="polite">
           <div>
-            <p className="section-kicker">新通知</p>
             <h2>{popupNotification.title}</h2>
             <p>{popupNotification.body}</p>
           </div>
@@ -3074,6 +3243,7 @@ export function App() {
           </div>
         </aside>
       ) : null}
-    </main>
+      </main>
+    </ConfigProvider>
   );
 }

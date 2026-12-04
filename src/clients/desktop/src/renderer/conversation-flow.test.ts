@@ -2,8 +2,10 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   ConversationSelectionOperationCoordinator,
-  restoreSelectedConversation
+  restoreSelectedConversation,
+  startupConversationErrorMessage
 } from "./conversation-flow.js";
+import { createDesktopActionFailureProjection } from "./desktop-ipc.js";
 
 const selectedId = "0199f1b8-1234-7000-8000-0123456789ab";
 const selected = {
@@ -188,4 +190,46 @@ test("a committed round trip cannot revive an older realtime binding", () => {
   assert.equal(coordinator.markPersisted(selectedId, returnGeneration), true);
 
   assert.equal(coordinator.owns(staleSnapshot, selectedId, false), false);
+});
+
+test("startupConversationErrorMessage distinguishes configuration, auth, network, and generic failures", () => {
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("terminal", "not_configured")),
+    /JARVIS_LOCAL_BEARER/
+  );
+  assert.match(
+    startupConversationErrorMessage(
+      createDesktopActionFailureProjection("terminal", "not_configured"),
+      "The stored Desktop backend bearer could not be decrypted or is invalid"
+    ),
+    /无法解密|Keychain/
+  );
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("terminal", "unauthorized")),
+    /401/
+  );
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("terminal", "forbidden")),
+    /403/
+  );
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("retryable", "backend_unavailable")),
+    /127\.0\.0\.1:5004/
+  );
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("retryable", "network_unavailable")),
+    /网络连接异常/
+  );
+  assert.match(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("retryable", "timeout")),
+    /超时/
+  );
+  assert.equal(
+    startupConversationErrorMessage(createDesktopActionFailureProjection("retryable", "unknown")),
+    "会话暂时不可用，请稍后重试。"
+  );
+  assert.equal(
+    startupConversationErrorMessage(undefined),
+    "会话暂时不可用，请稍后重试。"
+  );
 });
