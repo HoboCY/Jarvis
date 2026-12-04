@@ -28,6 +28,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJarvisLocalConfig();
 builder.Configuration.AddProviderKeySource();
 
 builder.Logging.ClearProviders();

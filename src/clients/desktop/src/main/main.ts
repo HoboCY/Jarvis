@@ -1,8 +1,8 @@
 import { HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification as ElectronNotification, safeStorage, session, shell, systemPreferences, Tray } from "electron";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +17,11 @@ import {
   shouldHideWindowOnClose
 } from "./desktop-lifecycle.js";
 import { resolveBackendBaseUrl } from "./backend-config.js";
+import {
+  BundledBackendManager,
+  resolveBackendDataDirectory,
+  resolveBundledApiExecutablePath
+} from "./bundled-backend.js";
 import {
   DesktopBearerStore,
   desktopBearerEnvironmentVariable,
@@ -155,6 +160,7 @@ let backendConnectionState: BackendConnectionState = {
 };
 const notificationProjectionCache = new NotificationProjectionCache();
 const realtimeSessionRegistry = new DesktopRealtimeSessionRegistry();
+const bundledBackendManager = new BundledBackendManager();
 
 // This runs before Electron's single-instance lock and ready lifecycle so a
 // live run receives a run-specific safeStorage namespace after its isolated
@@ -165,22 +171,36 @@ const phase9bRealtimeObserver = createPhase9bRealtimeObserver(phase9bLiveProfile
 const phase9bLiveRotationPolicy: Phase9bLiveRotationPolicy | undefined =
   resolvePhase9bLiveRotationPolicy(phase9bLiveProfile, process.env);
 
-function configureBackendBearer(): void {
+function configureBackendBearer(canAutoProvisionBearer: boolean): void {
   try {
+    const bearerStore = new DesktopBearerStore(
+      join(app.getPath("userData"), "credentials", "local-api-bearer.bin"),
+      safeStorage);
     const resolution = resolveDesktopBearer(
       process.env[desktopBearerEnvironmentVariable],
-      new DesktopBearerStore(
-        join(app.getPath("userData"), "credentials", "local-api-bearer.bin"),
-        safeStorage));
-    backendBearer = resolution.token;
-    backendBearerConfigurationError = resolution.token
-      ? undefined
-      : new Error(
-        `The Desktop backend bearer is not configured. Launch Jarvis once with ${desktopBearerEnvironmentVariable}.`);
-    if (resolution.persistenceError) {
-      console.error(
-        "The Desktop backend bearer is available for this process but could not be persisted with macOS Keychain encryption.",
-        resolution.persistenceError);
+      bearerStore);
+    if (!resolution.token && canAutoProvisionBearer) {
+      const generatedToken = randomBytes(32).toString("base64url");
+      try {
+        bearerStore.write(generatedToken);
+      } catch (persistError) {
+        console.error(
+          "The auto-generated Desktop backend bearer could not be persisted with macOS Keychain encryption.",
+          persistError);
+      }
+      backendBearer = generatedToken;
+      backendBearerConfigurationError = undefined;
+    } else {
+      backendBearer = resolution.token;
+      backendBearerConfigurationError = resolution.token
+        ? undefined
+        : new Error(
+          `The Desktop backend bearer is not configured. Launch Jarvis once with ${desktopBearerEnvironmentVariable}.`);
+      if (resolution.persistenceError) {
+        console.error(
+          "The Desktop backend bearer is available for this process but could not be persisted with macOS Keychain encryption.",
+          resolution.persistenceError);
+      }
     }
   } catch (error) {
     backendBearer = undefined;
@@ -467,6 +487,7 @@ const shutdownCoordinator = new DesktopShutdownCoordinator({
     signalRConnection = undefined;
     signalRControls = undefined;
     await connection?.stop();
+    await bundledBackendManager.stop();
   },
   waitForPendingOperations: () => realtimeSessionRegistry.waitForPendingOperations(),
   getPendingConnectionIntents: () => realtimeSessionRegistry.getPendingConnectionIntents(),
@@ -892,9 +913,13 @@ function startSignalR(window: BrowserWindow): HubConnection | undefined {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     phase9bLiveBudget?.attach(session.defaultSession);
-    configureBackendBearer();
+    const bundledApiExecutable = resolveBundledApiExecutablePath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    });
+    configureBackendBearer(Boolean(bundledApiExecutable));
     conversationSelectionStore = new DesktopConversationSelectionStore(app.getPath("userData"));
     wakeWordService = new SherpaWakeWordService({
       modelRoot: wakeWordModelRoot(),
@@ -1475,6 +1500,24 @@ if (!app.requestSingleInstanceLock()) {
         },
         requiredString(input.idempotencyKey, "idempotencyKey"));
     });
+    if (bundledApiExecutable) {
+      const startup = await bundledBackendManager.ensureStarted({
+        backendBaseUrl,
+        bearerToken: backendBearer,
+        executablePath: bundledApiExecutable,
+        dataDir: resolveBackendDataDirectory({
+          userDataDir: app.getPath("userData"),
+          homeDir: homedir()
+        })
+      });
+      if (startup.status === "failed") {
+        backendConnectionState = {
+          state: "disconnected",
+          revision: backendConnectionState.revision + 1,
+          ...(startup.detail ? { error: startup.detail } : {})
+        };
+      }
+    }
     rendererEntryUrl = getRendererEntryUrl(app.isPackaged, process.env.JARVIS_DEV_SERVER_URL);
     const window = ensureMainWindow();
     createTray();
@@ -1498,4 +1541,8 @@ app.on("before-quit", event => {
     return;
   }
   shutdownCoordinator.requestQuit(event);
+});
+
+app.on("will-quit", () => {
+  void bundledBackendManager.stop();
 });
