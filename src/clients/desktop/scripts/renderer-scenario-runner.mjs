@@ -349,7 +349,8 @@ async function finish(result) {
     && childExitCode === 0
     && removed
     && stderrClean
-    && observation !== undefined;
+    && observation !== undefined
+    && observation.status !== "failed";
   process.exitCode = success ? 0 : timedOut ? 124 : signalExitCode ?? 1;
 }
 

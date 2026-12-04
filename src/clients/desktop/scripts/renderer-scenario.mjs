@@ -521,7 +521,7 @@ function registerHandler(channel, handler) {
   registeredChannels.add(channel);
 }
 
-function registerScenarioIpc() {
+function registerScenarioIpc(selectionReadAllowed) {
   registerHandler("app:getVersion", () => "scenario");
   registerHandler("backend:getDesktopDevice", () => ({
     deviceId: "scenario-device",
@@ -543,9 +543,7 @@ function registerScenarioIpc() {
   registerHandler("backend:createConversation", () => conversation);
   registerHandler("conversationSelection:get", async () => {
     startupSelectionReads++;
-    if (startupSelectionReads === 1) {
-      await new Promise(resolve => setTimeout(resolve, 80));
-    }
+    await selectionReadAllowed;
     return selectedConversationId
       ? {
         schemaVersion: 1,
@@ -1076,6 +1074,20 @@ async function tab(window) {
   })()`);
 }
 
+async function assertShortMessagesOnOppositeSides(window) {
+  const separated = await evaluate(window, `(() => {
+    const list = document.querySelector(".message-list").getBoundingClientRect();
+    const command = document.querySelector(".message-list > .is-user").getBoundingClientRect();
+    const reply = document.querySelector(".message-list > .is-assistant").getBoundingClientRect();
+    return Math.abs(command.right - list.right) < 1
+      && Math.abs(reply.left - list.left) < 1
+      && reply.right < command.left;
+  })()`);
+  if (!separated) {
+    throw new Error("Short commands and replies must fit their content on opposite sides of the conversation.");
+  }
+}
+
 async function clickCenter(window, selector) {
   const point = await evaluate(window, `(() => {
     const scopedSelector = ${JSON.stringify(`[data-realtime-recovery-scenario] ${selector}`)};
@@ -1140,7 +1152,8 @@ async function runScenario() {
   if (resolve(app.getPath("userData")) !== scenarioUserDataPath) {
     throw new Error("Electron did not use the isolated renderer scenario userData path.");
   }
-  registerScenarioIpc();
+  const selectionReadGate = Promise.withResolvers();
+  registerScenarioIpc(selectionReadGate.promise);
   const window = new BrowserWindow({
     show: false,
     width: 1280,
@@ -1197,7 +1210,9 @@ async function runScenario() {
     artifactCount: preSelectionState.artifactCount,
     unscopedTaskRefreshCalls
   };
+  selectionReadGate.resolve();
   await waitForConversationProjection(window);
+  await assertShortMessagesOnOppositeSides(window);
   const initial = await evaluate(window, `(() => {
     const root = document.querySelector("#root");
     const requiredLabels = ["助手", "会话", "任务", "审批", "设置", "Typed message", "发送文字", "运行诊断", "生成配对码"];
@@ -1539,6 +1554,7 @@ async function runScenario() {
 
   window.setSize(860, 620);
   await wait(30);
+  await assertShortMessagesOnOppositeSides(window);
   const windowBounds = window.getBounds();
   const controlSpecJson = JSON.stringify(requiredControlSpecs);
   const inspectControls = async () => evaluate(window, `(() => {
