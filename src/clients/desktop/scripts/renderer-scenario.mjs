@@ -1076,6 +1076,20 @@ async function tab(window) {
   })()`);
 }
 
+async function assertShortMessagesOnOppositeSides(window) {
+  const separated = await evaluate(window, `(() => {
+    const list = document.querySelector(".message-list").getBoundingClientRect();
+    const command = document.querySelector(".message-list > .is-user").getBoundingClientRect();
+    const reply = document.querySelector(".message-list > .is-assistant").getBoundingClientRect();
+    return Math.abs(command.right - list.right) < 1
+      && Math.abs(reply.left - list.left) < 1
+      && reply.right < command.left;
+  })()`);
+  if (!separated) {
+    throw new Error("Short commands and replies must fit their content on opposite sides of the conversation.");
+  }
+}
+
 async function clickCenter(window, selector) {
   const point = await evaluate(window, `(() => {
     const scopedSelector = ${JSON.stringify(`[data-realtime-recovery-scenario] ${selector}`)};
@@ -1198,6 +1212,7 @@ async function runScenario() {
     unscopedTaskRefreshCalls
   };
   await waitForConversationProjection(window);
+  await assertShortMessagesOnOppositeSides(window);
   const initial = await evaluate(window, `(() => {
     const root = document.querySelector("#root");
     const requiredLabels = ["助手", "会话", "任务", "审批", "设置", "Typed message", "发送文字", "运行诊断", "生成配对码"];
@@ -1539,6 +1554,7 @@ async function runScenario() {
 
   window.setSize(860, 620);
   await wait(30);
+  await assertShortMessagesOnOppositeSides(window);
   const windowBounds = window.getBounds();
   const controlSpecJson = JSON.stringify(requiredControlSpecs);
   const inspectControls = async () => evaluate(window, `(() => {

@@ -19,7 +19,6 @@ import {
   Settings,
   ShieldCheck,
   Sun,
-  Terminal,
   X
 } from "lucide-react";
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
@@ -326,6 +325,32 @@ function actionUnavailable(state: DesktopActionState | undefined): boolean {
 function isCancelledDesktopAction(reason: unknown): boolean {
   const failure = projectDesktopActionFailure(reason);
   return failure.kind === "retryable" && failure.code === "cancelled";
+}
+
+const messageAuthors: Record<string, string> = {
+  user: "你的指令",
+  assistant: "Jarvis",
+  tool: "工具",
+  system: "系统"
+};
+
+function MessageMeta({ role, timestampMs, duration, status }: {
+  role: string;
+  timestampMs: number | null;
+  duration?: string;
+  status: string;
+}) {
+  const time = formatMessageTimestamp(timestampMs);
+  return (
+    <div className="message-meta">
+      <strong>{messageAuthors[role] ?? "消息"}</strong>
+      {time && timestampMs !== null ? (
+        <time dateTime={new Date(timestampMs).toISOString()}>{time}</time>
+      ) : null}
+      {duration ? <span>{duration}</span> : null}
+      <span>{status}</span>
+    </div>
+  );
 }
 
 function ActionFeedback({ state, label }: { state?: DesktopActionState; label?: string }): ReactNode {
@@ -2705,50 +2730,30 @@ export function App() {
                   {hasMessages ? (
                     <ol className="message-list">
                       {conversation?.messages.map((message, index) => {
-                        const fromAssistant = message.role.toLowerCase() === "assistant";
+                        const role = message.role.toLowerCase();
+                        const fromAssistant = role === "assistant";
                         const timestampMs = fromAssistant
                           ? (message.completedAtMs ?? message.startedAtMs)
                           : (message.startedAtMs ?? message.completedAtMs);
-                        const formattedTime = formatMessageTimestamp(timestampMs);
                         const previousMessage = index > 0 ? conversation?.messages[index - 1] : undefined;
                         const duration = fromAssistant && previousMessage && previousMessage.role.toLowerCase() === "user"
                           ? formatTurnDuration(previousMessage.startedAtMs ?? previousMessage.completedAtMs, timestampMs)
                           : null;
-                        const statusText = messageStatusLabel(message.status);
                         return (
                           <li
-                            className={fromAssistant ? "is-assistant briefing-card" : "is-user command-entry"}
+                            className={`is-${role} ${role === "user" ? "command-entry" : "briefing-card"}`}
                             key={message.id}
                           >
+                            <MessageMeta
+                              role={role}
+                              timestampMs={timestampMs}
+                              duration={duration ? `耗时 ${duration}` : undefined}
+                              status={messageStatusLabel(message.status)}
+                            />
                             {fromAssistant ? (
-                              <>
-                                <div className="message-meta">
-                                  <span>Jarvis · 执行简报</span>
-                                  <div className="message-meta-right">
-                                    {formattedTime && timestampMs ? (
-                                      <time className="message-time" dateTime={new Date(timestampMs).toISOString()}>
-                                        {formattedTime}
-                                      </time>
-                                    ) : null}
-                                    {duration ? <span className="message-duration">耗时 {duration}</span> : null}
-                                    <small>{statusText}</small>
-                                  </div>
-                                </div>
-                                <MarkdownMessage content={message.text ?? "（无文字内容）"} />
-                              </>
+                              <MarkdownMessage content={message.text ?? "（无文字内容）"} />
                             ) : (
-                              <div className="command-entry-row">
-                                <Terminal className="command-prompt-icon" size={16} aria-hidden="true" />
-                                <p>{message.text ?? "（无文字内容）"}</p>
-                                <div className="command-entry-meta">
-                                  {formattedTime && timestampMs ? (
-                                    <time className="message-time" dateTime={new Date(timestampMs).toISOString()}>
-                                      {formattedTime}
-                                    </time>
-                                  ) : null}
-                                  <small>{statusText}</small>
-                                </div>
-                              </div>
+                              <p className="message-text">{message.text ?? "（无文字内容）"}</p>
                             )}
                           </li>
                         );
@@ -2756,30 +2761,16 @@ export function App() {
                       {pendingTurn && conversation && pendingTurn.conversationId === conversation.id ? (
                         <>
                           <li className="is-user command-entry is-pending" key={pendingTurn.userMessageId}>
-                            <div className="command-entry-row">
-                              <Terminal className="command-prompt-icon" size={16} aria-hidden="true" />
-                              <p>{pendingTurn.text}</p>
-                              <div className="command-entry-meta">
-                                <time className="message-time" dateTime={new Date(pendingTurn.sentAtMs).toISOString()}>
-                                  {formatMessageTimestamp(pendingTurn.sentAtMs)}
-                                </time>
-                                <small>已派发</small>
-                              </div>
-                            </div>
+                            <MessageMeta role="user" timestampMs={pendingTurn.sentAtMs} status="已派发" />
+                            <p className="message-text">{pendingTurn.text}</p>
                           </li>
                           <li className="is-assistant briefing-card is-thinking" key={`${pendingTurn.userMessageId}-thinking`} aria-live="polite">
-                            <div className="message-meta">
-                              <span>Jarvis · 执行中</span>
-                              <div className="message-meta-right">
-                                <time className="message-time" dateTime={new Date(pendingTurn.sentAtMs).toISOString()}>
-                                  {formatMessageTimestamp(pendingTurn.sentAtMs)}
-                                </time>
-                                <span className="message-duration">
-                                  已耗时 {formatElapsedSeconds(pendingTurn.sentAtMs, pendingNowMs)}
-                                </span>
-                                <small>处理中…</small>
-                              </div>
-                            </div>
+                            <MessageMeta
+                              role="assistant"
+                              timestampMs={pendingTurn.sentAtMs}
+                              duration={`已耗时 ${formatElapsedSeconds(pendingTurn.sentAtMs, pendingNowMs)}`}
+                              status="处理中…"
+                            />
                             <div className="message-thinking">
                               <span className="thinking-dots" aria-hidden="true">
                                 <span />
