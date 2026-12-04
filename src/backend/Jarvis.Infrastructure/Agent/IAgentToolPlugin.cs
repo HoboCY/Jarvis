@@ -23,6 +23,8 @@ public sealed class JarvisAgentTurnContext(TextAgentRuntimeRequest request)
 
     public TextAgentRuntimeRequest Request { get; } = request;
 
+    public int ToolInvocationCount => Volatile.Read(ref toolInvocationCount);
+
     public int IncrementToolInvocationCount() => Interlocked.Increment(ref toolInvocationCount);
 
     public string NextActionIdempotencyKey(string toolName)

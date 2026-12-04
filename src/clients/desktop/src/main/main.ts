@@ -341,11 +341,18 @@ async function requestBackend(
     headers.set("Idempotency-Key", idempotencyKey);
   }
 
-  const response = await fetch(new URL(path, backendBaseUrl), {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, backendBaseUrl), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } catch (reason) {
+    const isTimeout = reason instanceof Error
+      && (reason.name === "AbortError" || reason.name === "TimeoutError");
+    throw desktopActionFailure("retryable", isTimeout ? "timeout" : "backend_unavailable");
+  }
   if (!response.ok) {
     throw backendHttpFailure(response.status);
   }

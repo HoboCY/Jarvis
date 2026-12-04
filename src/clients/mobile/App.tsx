@@ -227,6 +227,7 @@ export default function App(): React.JSX.Element {
   const [monitorUseAi, setMonitorUseAi] = useState(true);
   const [monitorSummary, setMonitorSummary] = useState<string>();
   const [lastAgentReply, setLastAgentReply] = useState<string>();
+  const [lastTurnTiming, setLastTurnTiming] = useState<{ sentAtMs: number; repliedAtMs: number }>();
   const [, setFeedRevision] = useState(0);
 
   function syncFeedState(): void {
@@ -539,6 +540,7 @@ export default function App(): React.JSX.Element {
       return;
     }
 
+    const sentAtMs = Date.now();
     setStatus("Jarvis 思考中…");
     try {
       const turnKey = createMobileIdempotencyKey("mobile-text-turn");
@@ -554,8 +556,10 @@ export default function App(): React.JSX.Element {
           allowNetwork: false
         },
         turnKey);
+      const repliedAtMs = Date.now();
       setDraft("");
       setLastAgentReply(result.assistantText);
+      setLastTurnTiming({ sentAtMs, repliedAtMs });
       await services.feed.refresh();
       syncFeedState();
       setStatus("纯文本 Agent 已回复");
@@ -733,7 +737,16 @@ export default function App(): React.JSX.Element {
           <Button title="立即巡检" onPress={() => void runEmailMonitorNow()} disabled={emailBusy} />
         </View>
         <TextInput value={draft} onChangeText={setDraft} placeholder="直接输入任务或消息（如：帮我整理未读邮件）" style={styles.messageInput} multiline />
-        {lastAgentReply ? <Text style={styles.hint}>Jarvis：{lastAgentReply}</Text> : null}
+        {lastAgentReply ? (
+          <View>
+            {lastTurnTiming ? (
+              <Text style={styles.hint}>
+                发出 {new Date(lastTurnTiming.sentAtMs).toLocaleTimeString()} · 返回 {new Date(lastTurnTiming.repliedAtMs).toLocaleTimeString()}
+              </Text>
+            ) : null}
+            <Text style={styles.hint}>Jarvis：{lastAgentReply}</Text>
+          </View>
+        ) : null}
         <View style={styles.row}>
           <Button title="发送文字" onPress={() => void send()} />
           <Button title="开始语音" onPress={() => void startVoice()} />

@@ -1,3 +1,5 @@
+import { projectDesktopActionFailure } from "./desktop-ipc.js";
+
 export async function ensureConversation<T>(
   current: T | undefined,
   create: () => Promise<T | undefined>
@@ -231,4 +233,33 @@ function selectedConversationId(value: unknown): string | undefined {
     throw new Error("Stored conversation selection is invalid.");
   }
   return item.conversationId;
+}
+
+export function startupConversationErrorMessage(
+  reason: unknown,
+  backendConnectionError?: string
+): string {
+  const code = reason === undefined
+    ? "unknown"
+    : projectDesktopActionFailure(reason).code;
+
+  switch (code) {
+    case "not_configured":
+      if (backendConnectionError && /decrypt|keychain|credential/i.test(backendConnectionError)) {
+        return "本地凭据无法解密（Keychain 权限受限或应用签名不匹配），请启动已打包的 Jarvis.app 或使用 JARVIS_LOCAL_BEARER 重新初始化。";
+      }
+      return "尚未配置本地后端鉴权凭据（JARVIS_LOCAL_BEARER），请使用 JARVIS_LOCAL_BEARER 启动一次或运行已配对的 Jarvis.app。";
+    case "unauthorized":
+      return "本地后端鉴权失败（401），请确认 JARVIS_LOCAL_BEARER 与 Jarvis.Api 的 Authentication:BearerToken 一致。";
+    case "forbidden":
+      return "本地后端拒绝访问（403），请检查当前本地凭据配置。";
+    case "backend_unavailable":
+      return "无法连接到本地后端（127.0.0.1:5004），请确认 Jarvis.Api 已启动并监听 5004 端口。";
+    case "network_unavailable":
+      return "本地网络连接异常，请检查本机网络或 127.0.0.1:5004 端口后重试。";
+    case "timeout":
+      return "连接本地后端超时，请确认 Jarvis.Api 响应正常后重试。";
+    default:
+      return "会话暂时不可用，请稍后重试。";
+  }
 }

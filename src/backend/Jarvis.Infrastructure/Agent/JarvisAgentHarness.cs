@@ -54,6 +54,9 @@ public sealed partial class JarvisAgentHarness(
             },
             loggerFactory);
 
+        var turnStarted = Stopwatch.GetTimestamp();
+        long totalToolTicks = 0;
+
         // Harness middleware: enforces strict tool-call budget, catches unexpected tool errors
         // cleanly without leaking secrets/paths, and logs sanitized tool execution telemetry.
         var harnessAgent = new AIAgentBuilder(baseAgent)
@@ -107,6 +110,10 @@ public sealed partial class JarvisAgentHarness(
                         new { error = $"Tool '{toolName}' could not complete ({exceptionType})." },
                         JsonOptions);
                 }
+                finally
+                {
+                    Interlocked.Add(ref totalToolTicks, Stopwatch.GetElapsedTime(started).Ticks);
+                }
             })
             .Build();
 
@@ -118,6 +125,13 @@ public sealed partial class JarvisAgentHarness(
         try
         {
             var response = await harnessAgent.RunAsync(messages, cancellationToken: timeoutCts.Token);
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                var turnElapsedMs = Math.Round(Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds, 1);
+                var toolElapsedMs = Math.Round(TimeSpan.FromTicks(Interlocked.Read(ref totalToolTicks)).TotalMilliseconds, 1);
+                var llmElapsedMs = Math.Round(Math.Max(0, turnElapsedMs - toolElapsedMs), 1);
+                LogTurnCompleted(logger, turnElapsedMs, turnContext.ToolInvocationCount, toolElapsedMs, llmElapsedMs);
+            }
             var text = response.Text?.Trim();
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -166,6 +180,9 @@ public sealed partial class JarvisAgentHarness(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "JarvisAgentHarness run failed with {ExceptionType}.")]
     private static partial void LogAgentRunFailed(ILogger logger, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "JarvisAgentHarness turn completed in {TurnElapsedMs}ms (toolCalls={ToolCalls}, toolElapsedMs={ToolElapsedMs}ms, llmAndOverheadMs={LlmElapsedMs}ms).")]
+    private static partial void LogTurnCompleted(ILogger logger, double turnElapsedMs, int toolCalls, double toolElapsedMs, double llmElapsedMs);
 
     private static List<ChatMessage> BuildInputMessages(TextAgentRuntimeRequest request)
     {

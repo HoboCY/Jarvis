@@ -237,6 +237,99 @@ public sealed class TextAgentApiTests
         Assert.Contains(turn.Actions, action => !action.Succeeded && (action.Detail?.Contains("Tool budget exceeded", StringComparison.Ordinal) ?? false));
     }
 
+    [Fact]
+    public async Task ListEmailsToolReturnsAccountsAndFiltersPromotionsByDefault()
+    {
+        string? capturedToolPayload = null;
+        var scriptedClient = new InspectingToolChatClient(
+            [
+                new ChatResponse(new ChatMessage(ChatRole.Assistant,
+                [
+                    new FunctionCallContent("call-list", "list_emails", new Dictionary<string, object?>
+                    {
+                        ["provider"] = null,
+                        ["unreadOnly"] = true,
+                        ["maxResults"] = 10
+                    })
+                ])),
+                new ChatResponse(new ChatMessage(
+                    ChatRole.Assistant,
+                    "### 🔴 最紧急（需立即处理）\n- **上线确认** · Outlook · 今天 18:00 截止"))
+            ],
+            messages =>
+            {
+                foreach (var message in messages)
+                {
+                    foreach (var content in message.Contents.OfType<FunctionResultContent>())
+                    {
+                        capturedToolPayload = content.Result?.ToString();
+                    }
+                }
+            });
+
+        using var factory = new TestApplicationFactory(
+            databasePath: null,
+            deleteDatabaseOnDispose: true,
+            outboxPublisher: null,
+            textAgentChatClientFactory: new StaticChatClientFactory(scriptedClient),
+            emailProviders:
+            [
+                new FakeEmailProvider(
+                    EmailProviderKind.Outlook,
+                    "work@contoso.com",
+                    [
+                        new EmailMessageSummary(
+                            EmailProviderKind.Outlook,
+                            "outlook-urgent-1",
+                            "thread-1",
+                            "上线确认",
+                            "PM <pm@contoso.com>",
+                            "2026-12-03T01:00:00Z",
+                            false,
+                            ["Important"],
+                            "请今天 18:00 前确认")
+                    ]),
+                new FakeEmailProvider(
+                    EmailProviderKind.Gmail,
+                    "me@gmail.com",
+                    [
+                        new EmailMessageSummary(
+                            EmailProviderKind.Gmail,
+                            "gmail-promo-1",
+                            "thread-2",
+                            "年末大促",
+                            "Shop <promo@shop.example>",
+                            "2026-12-03T00:30:00Z",
+                            false,
+                            ["UNREAD", "CATEGORY_PROMOTIONS"],
+                            "全场五折")
+                    ])
+            ]);
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "默认过滤促销");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/conversations/{conversation.Id}/turns/text")
+        {
+            Content = JsonContent.Create(new TextAgentTurnRequest("promo-filter-1", "帮我整理未读邮件"))
+        };
+        request.Headers.Add("Idempotency-Key", "promo-filter-key-1");
+
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var turn = await response.Content.ReadFromJsonAsync<TextAgentTurnResponse>();
+        Assert.NotNull(turn);
+        Assert.Single(turn.Actions);
+        Assert.Equal("list_emails", turn.Actions[0].Type);
+        Assert.Contains("filteredPromos=1", turn.Actions[0].Detail, StringComparison.Ordinal);
+
+        Assert.NotNull(capturedToolPayload);
+        Assert.Contains("\"accounts\":", capturedToolPayload, StringComparison.Ordinal);
+        Assert.Contains("work@contoso.com", capturedToolPayload, StringComparison.Ordinal);
+        Assert.Contains("me@gmail.com", capturedToolPayload, StringComparison.Ordinal);
+        Assert.Contains("\"filteredPromotionsCount\":1", capturedToolPayload, StringComparison.Ordinal);
+        Assert.DoesNotContain("gmail-promo-1", capturedToolPayload, StringComparison.Ordinal);
+    }
+
     private static HttpClient CreateAuthorizedClient(TestApplicationFactory factory)
     {
         var client = factory.CreateClient();
@@ -315,5 +408,43 @@ public sealed class TextAgentApiTests
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);
+    }
+
+    private sealed class InspectingToolChatClient(
+        IReadOnlyList<ChatResponse> responses,
+        Action<IEnumerable<ChatMessage>> inspectMessages) : IChatClient
+    {
+        private int index;
+
+        public ChatClientMetadata Metadata { get; } = new("inspecting-test");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            inspectMessages(messages);
+            var current = Interlocked.Increment(ref index) - 1;
+            var reply = current < responses.Count
+                ? responses[current]
+                : new ChatResponse(new ChatMessage(ChatRole.Assistant, "fallback reply"));
+            return Task.FromResult(reply);
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var response = await GetResponseAsync(messages, options, cancellationToken);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, response.Text);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
     }
 }

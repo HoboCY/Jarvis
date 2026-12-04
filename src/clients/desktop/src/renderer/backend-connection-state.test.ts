@@ -41,3 +41,17 @@ test("ignores a duplicate backend connection revision", () => {
   assert.equal(duplicate, connected);
   assert.deepEqual(duplicate, { state: "connected", revision: 3 });
 });
+
+test("preserves optional error message when present and omits it when absent", () => {
+  const withError = applyBackendConnectionState(initialBackendConnectionState, {
+    state: "disconnected",
+    revision: 0,
+    error: "  The Desktop backend bearer is not configured.  "
+  });
+
+  assert.deepEqual(withError, {
+    state: "disconnected",
+    revision: 0,
+    error: "The Desktop backend bearer is not configured."
+  });
+});

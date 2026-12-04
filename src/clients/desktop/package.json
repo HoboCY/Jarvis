@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "lint": "../../../node_modules/.bin/eslint --config ../../../eslint.config.mjs src",
-    "test:unit": "tsx --test src/security.test.ts src/main/input-validation.test.ts src/main/backend-config.test.ts src/main/desktop-bearer-store.test.ts src/main/desktop-lifecycle.test.ts src/main/live-profile.test.ts src/main/phase9b-live-budget.test.ts src/main/phase9b-realtime-observation.test.ts src/main/phase9b-live-rotation.test.ts src/main/desktop-shutdown.test.ts src/main/desktop-conversation-selection-store.test.ts src/main/signalr-controls.test.ts src/main/signalr-config.test.ts src/main/wake-word-service.test.ts src/wake-word-error.test.ts src/renderer/backend-connection-state.test.ts src/renderer/control-panel.test.ts src/renderer/csp.test.ts src/renderer/diagnostics.test.ts src/renderer/markdown-message.test.ts src/renderer/realtime.test.ts src/renderer/conversation-flow.test.ts src/renderer/phase9b-realtime-observation.test.ts src/renderer/wake-acknowledgement.test.ts src/renderer/wake-word.test.ts src/renderer/task-feed.test.ts src/renderer/approval-feed.test.ts src/renderer/mobile-pairing.test.ts",
+    "test:unit": "tsx --test src/security.test.ts src/main/input-validation.test.ts src/main/backend-config.test.ts src/main/desktop-bearer-store.test.ts src/main/desktop-lifecycle.test.ts src/main/live-profile.test.ts src/main/phase9b-live-budget.test.ts src/main/phase9b-realtime-observation.test.ts src/main/phase9b-live-rotation.test.ts src/main/desktop-shutdown.test.ts src/main/desktop-conversation-selection-store.test.ts src/main/signalr-controls.test.ts src/main/signalr-config.test.ts src/main/wake-word-service.test.ts src/wake-word-error.test.ts src/renderer/backend-connection-state.test.ts src/renderer/control-panel.test.ts src/renderer/csp.test.ts src/renderer/diagnostics.test.ts src/renderer/markdown-message.test.ts src/renderer/message-time.test.ts src/renderer/realtime.test.ts src/renderer/conversation-flow.test.ts src/renderer/phase9b-realtime-observation.test.ts src/renderer/wake-acknowledgement.test.ts src/renderer/wake-word.test.ts src/renderer/task-feed.test.ts src/renderer/approval-feed.test.ts src/renderer/mobile-pairing.test.ts",
     "test:wake-word": "node --test scripts/wake-word-acceptance.test.mjs scripts/wake-word-cpu-probe.test.mjs",
     "test:package": "pnpm run check:package",
     "test:headless": "pnpm run test:unit && pnpm run test:wake-word && pnpm run test:package",
@@ -21,6 +21,7 @@
     "make:mac": "pnpm run check:package && ../../../node_modules/.bin/electron-forge make --platform darwin --arch arm64"
   },
   "devDependencies": {
+    "@ant-design/x": "^2.10.0",
     "@electron-forge/cli": "7.11.2",
     "@electron-forge/maker-zip": "7.11.2",
     "@electron/asar": "3.4.1",
@@ -31,8 +32,10 @@
     "@types/node": "24.3.0",
     "@types/react": "19.1.9",
     "@types/react-dom": "19.1.7",
+    "antd": "^6.7.2",
     "electron": "44.9.1",
     "esbuild": "0.25.0",
+    "lucide-react": "^1.86.0",
     "react": "19.1.1",
     "react-dom": "19.1.1",
     "tsx": "4.19.2",

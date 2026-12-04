@@ -63,29 +63,72 @@ public sealed partial class EmailToolService(IEnumerable<IEmailProviderClient> p
 
         var messages = new List<EmailMessageSummary>();
         var warnings = new List<string>();
+        var accounts = new List<EmailAccountStatus>(targets.Length);
 
         if (targets.Length == 0)
         {
             warnings.Add("No matching email provider plugin is registered.");
-            return new EmailListResult(messages, warnings);
+            return new EmailListResult(messages, warnings, accounts, 0);
         }
 
-        foreach (var provider in targets)
+        var providerTasks = targets.Select(provider => FetchProviderAsync(provider)).ToArray();
+        var providerResults = await Task.WhenAll(providerTasks);
+
+        foreach (var result in providerResults)
+        {
+            accounts.Add(result.Status);
+            if (result.Warning is not null)
+            {
+                warnings.Add(result.Warning);
+            }
+
+            messages.AddRange(result.Messages);
+        }
+
+        var filteredCount = 0;
+        IEnumerable<EmailMessageSummary> filteredMessages = messages;
+        if (effectiveQuery.ExcludePromotions)
+        {
+            var kept = new List<EmailMessageSummary>(messages.Count);
+            foreach (var message in messages)
+            {
+                if (IsLowPriorityCategory(message))
+                {
+                    filteredCount++;
+                }
+                else
+                {
+                    kept.Add(message);
+                }
+            }
+
+            filteredMessages = kept;
+        }
+
+        var sorted = filteredMessages
+            .OrderByDescending(item => item.ReceivedAtUtc ?? string.Empty, StringComparer.Ordinal)
+            .Take(boundedMax)
+            .ToArray();
+
+        return new EmailListResult(sorted, warnings, accounts, filteredCount);
+
+        async Task<(EmailAccountStatus Status, IReadOnlyList<EmailMessageSummary> Messages, string? Warning)> FetchProviderAsync(
+            IEmailProviderClient provider)
         {
             var status = await provider.GetStatusAsync(userId, cancellationToken);
             if (!status.Configured)
             {
-                warnings.Add($"{provider.Provider} is not connected yet. Connect it from the Desktop or Mobile Email panel.");
-                continue;
+                return (
+                    status,
+                    Array.Empty<EmailMessageSummary>(),
+                    $"{provider.Provider} is not connected yet. Connect it from the Desktop or Mobile Email panel.");
             }
 
             try
             {
                 var items = await provider.ListMessagesAsync(userId, effectiveQuery, cancellationToken);
-                foreach (var item in items.Take(boundedMax))
-                {
-                    messages.Add(SanitizeSummary(item));
-                }
+                var sanitized = items.Take(boundedMax).Select(SanitizeSummary).ToArray();
+                return (status, sanitized, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -93,17 +136,18 @@ public sealed partial class EmailToolService(IEnumerable<IEmailProviderClient> p
             }
             catch (Exception)
             {
-                warnings.Add($"Failed to fetch messages from {provider.Provider}; check mailbox connection or reconnect.");
+                return (
+                    status,
+                    Array.Empty<EmailMessageSummary>(),
+                    $"Failed to fetch messages from {provider.Provider}; check mailbox connection or reconnect.");
             }
         }
-
-        var sorted = messages
-            .OrderByDescending(item => item.ReceivedAtUtc ?? string.Empty, StringComparer.Ordinal)
-            .Take(boundedMax)
-            .ToArray();
-
-        return new EmailListResult(sorted, warnings);
     }
+
+    private static bool IsLowPriorityCategory(EmailMessageSummary message) =>
+        message.Labels.Any(label =>
+            string.Equals(label, "CATEGORY_PROMOTIONS", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(label, "CATEGORY_SOCIAL", StringComparison.OrdinalIgnoreCase));
 
     public async Task<EmailMessageDetail?> ReadEmailAsync(
         Guid userId,

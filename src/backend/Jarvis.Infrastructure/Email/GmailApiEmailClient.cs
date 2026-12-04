@@ -17,6 +17,7 @@ public sealed class GmailApiEmailClient(
     IOptions<EmailOptions> options) : IEmailProviderClient
 {
     public const string HttpClientName = "jarvis.email.gmail";
+    private const int MaxMetadataConcurrency = 6;
 
     public EmailProviderKind Provider => EmailProviderKind.Gmail;
 
@@ -67,6 +68,12 @@ public sealed class GmailApiEmailClient(
             queryTokens.Add($"label:{query.Folder.Trim()}");
         }
 
+        if (query.ExcludePromotions)
+        {
+            queryTokens.Add("-category:promotions");
+            queryTokens.Add("-category:social");
+        }
+
         if (!string.IsNullOrWhiteSpace(query.Query))
         {
             queryTokens.Add(query.Query.Trim());
@@ -104,25 +111,54 @@ public sealed class GmailApiEmailClient(
             }
         }
 
-        var summaries = new List<EmailMessageSummary>(ids.Count);
-        foreach (var id in ids.Take(maxResults))
+        var targetIds = ids.Take(maxResults).ToArray();
+        if (targetIds.Length == 0)
         {
-            var metadataUri = new Uri(
-                baseUri,
-                $"users/me/messages/{Uri.EscapeDataString(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date");
-            using var msgRequest = CreateBearerGet(metadataUri, accessToken);
-            using var msgResponse = await client.SendAsync(msgRequest, cancellationToken);
-            if (!msgResponse.IsSuccessStatusCode)
-            {
-                continue;
-            }
-
-            await using var msgStream = await msgResponse.Content.ReadAsStreamAsync(cancellationToken);
-            using var msgDoc = await JsonDocument.ParseAsync(msgStream, cancellationToken: cancellationToken);
-            summaries.Add(ParseSummary(msgDoc.RootElement, id));
+            return Array.Empty<EmailMessageSummary>();
         }
 
-        return summaries;
+        var ordered = new EmailMessageSummary?[targetIds.Length];
+        using var semaphore = new SemaphoreSlim(MaxMetadataConcurrency, MaxMetadataConcurrency);
+        var tasks = new Task[targetIds.Length];
+
+        for (var i = 0; i < targetIds.Length; i++)
+        {
+            var index = i;
+            var id = targetIds[index];
+            tasks[index] = FetchMetadataAsync(index, id);
+        }
+
+        await Task.WhenAll(tasks);
+
+        return ordered
+            .Where(item => item is not null)
+            .Select(item => item!)
+            .ToArray();
+
+        async Task FetchMetadataAsync(int index, string id)
+        {
+            await semaphore.WaitAsync(cancellationToken);
+            try
+            {
+                var metadataUri = new Uri(
+                    baseUri,
+                    $"users/me/messages/{Uri.EscapeDataString(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date");
+                using var msgRequest = CreateBearerGet(metadataUri, accessToken);
+                using var msgResponse = await client.SendAsync(msgRequest, cancellationToken);
+                if (!msgResponse.IsSuccessStatusCode)
+                {
+                    return;
+                }
+
+                await using var msgStream = await msgResponse.Content.ReadAsStreamAsync(cancellationToken);
+                using var msgDoc = await JsonDocument.ParseAsync(msgStream, cancellationToken: cancellationToken);
+                ordered[index] = ParseSummary(msgDoc.RootElement, id);
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        }
     }
 
     public async Task<EmailMessageDetail?> GetMessageAsync(

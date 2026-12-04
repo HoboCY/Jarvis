@@ -7,6 +7,7 @@ export type BackendConnectionStateValue =
 export type BackendConnectionState = {
   state: BackendConnectionStateValue;
   revision: number;
+  error?: string;
 };
 
 export const initialBackendConnectionState: BackendConnectionState = {
@@ -42,8 +43,13 @@ export function applyBackendConnectionState(
     return current;
   }
 
+  const error = typeof item.error === "string" && item.error.trim().length > 0
+    ? item.error.trim()
+    : undefined;
+
   return {
     state: item.state as BackendConnectionStateValue,
-    revision: item.revision
+    revision: item.revision,
+    ...(error ? { error } : {})
   };
 }
