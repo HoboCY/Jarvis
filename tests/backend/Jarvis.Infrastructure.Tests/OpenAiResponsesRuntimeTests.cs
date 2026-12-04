@@ -133,6 +133,47 @@ public sealed class OpenAiResponsesRuntimeTests
         Assert.True(handler.RequestCount == 1);
     }
 
+    [Fact]
+    public async Task ClientFactoryNormalizesRootOpenAiBaseUrlToV1AndPreservesExplicitV1Path()
+    {
+        Assert.Equal(
+            new Uri("https://api.openai.com/v1/"),
+            OpenAiResponsesClientFactory.NormalizeOpenAiEndpoint("https://api.openai.com/"));
+        Assert.Equal(
+            new Uri("https://api.openai.com/v1"),
+            OpenAiResponsesClientFactory.NormalizeOpenAiEndpoint("https://api.openai.com/v1"));
+
+        var handler = new RecordingHandler(_ => JsonResponse(
+            HttpStatusCode.OK,
+            "{\"id\":\"resp_norm_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[]}"));
+        var pipeline = ClientPipeline.Create(new ClientPipelineOptions
+        {
+            RetryPolicy = new ClientRetryPolicy(0),
+            Transport = new HttpClientPipelineTransport(new HttpClient(handler))
+        });
+        var responsesOptions = Options.Create(new ResponsesOptions
+        {
+            Model = "gpt-test",
+            TimeoutSeconds = 1,
+            MaxTransientRetries = 0
+        });
+        var normalizedEndpoint = OpenAiResponsesClientFactory.NormalizeOpenAiEndpoint("https://api.openai.com/");
+        var client = new TestResponsesClient(
+            pipeline,
+            new ResponsesClientOptions { Endpoint = normalizedEndpoint });
+        var runtime = new OpenAiResponsesRuntime(
+            responsesOptions,
+            new FixedResponsesClientFactory(client));
+
+        var result = await runtime.CreateAsync(
+            new ResponsesCreateRequest("gpt-test", "instructions", "input", "norm-key"),
+            CancellationToken.None);
+
+        Assert.Equal(ResponsesStatus.Completed, result.Status);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/v1/responses", request.RequestUri!.AbsolutePath);
+    }
+
     private static OpenAiResponsesRuntime CreateRuntime(
         HttpMessageHandler handler,
         int maxRetries = 0,
@@ -162,6 +203,11 @@ public sealed class OpenAiResponsesRuntimeTests
         public ResponsesClient Create(string model) => new TestResponsesClient(
             pipeline,
             new ResponsesClientOptions { Endpoint = new Uri("https://test.local/") });
+    }
+
+    private sealed class FixedResponsesClientFactory(ResponsesClient client) : IResponsesClientFactory
+    {
+        public ResponsesClient Create(string model) => client;
     }
 
     private sealed class TestResponsesClient(

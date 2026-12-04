@@ -4,11 +4,13 @@ import { test } from "node:test";
 
 const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
-test("Desktop CSP allows Realtime WebRTC calls to Azure OpenAI resource origins", () => {
+test("Desktop CSP allows Realtime WebRTC calls to official OpenAI origins only", () => {
   const policy = html.match(/content="([^"]*connect-src[^"]*)"/)?.[1];
 
   assert.ok(policy, "Renderer Content-Security-Policy is missing.");
-  assert.match(policy, /connect-src[^;]*https:\/\/\*\.openai\.azure\.com(?:\s|;)/);
+  assert.match(policy, /connect-src[^;]*https:\/\/api\.openai\.com(?:\s|;)/);
+  assert.match(policy, /connect-src[^;]*wss:\/\/api\.openai\.com(?:\s|;)/);
+  assert.doesNotMatch(policy, /openai\.azure\.com/);
 });
 
 test("Desktop CSP keeps local wake-word native code outside the renderer", () => {

@@ -100,8 +100,8 @@ public sealed class Phase9bBudgetAdmissionTests
         };
         using var secondClient = new HttpClient(secondHandler);
 
-        await firstClient.PostAsync("https://resource.openai.azure.com/openai/v1/realtime/client_secrets", null);
-        await secondClient.PostAsync("https://resource.openai.azure.com/openai/v1/realtime/client_secrets", null);
+        await firstClient.PostAsync("https://api.openai.com/v1/realtime/client_secrets", null);
+        await secondClient.PostAsync("https://api.openai.com/v1/realtime/client_secrets", null);
 
         Assert.Equal(2, transport.CallCount);
         Assert.Equal(2, admission.Reservations.Count);
@@ -251,7 +251,7 @@ public sealed class Phase9bBudgetAdmissionTests
     }
 
     [Fact]
-    public async Task ProductionAzureClientSecretRegistrationRejectsBeforeItsHttpTransport()
+    public async Task ProductionOpenAiClientSecretRegistrationRejectsBeforeItsHttpTransport()
     {
         var admission = new RecordingAdmission(true)
         {
@@ -356,7 +356,6 @@ public sealed class Phase9bBudgetAdmissionTests
         var values = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["OpenAI:ApiKey"] = "fixture-openai-key",
-            ["OpenAI:AuthenticationMode"] = "ApiKey",
             ["OpenAI:BaseUrl"] = "https://api.openai.com/",
             ["OpenAI:RealtimeModel"] = "gpt-realtime-2.1-mini",
             ["OpenAI:RealtimeVoice"] = "alloy",

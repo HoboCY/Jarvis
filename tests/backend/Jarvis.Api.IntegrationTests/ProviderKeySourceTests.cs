@@ -8,16 +8,16 @@ namespace Jarvis.Api.IntegrationTests;
 public sealed class ProviderKeySourceTests
 {
     [Theory]
-    [InlineData("{\"OpenAI:ApiKey\":\"azure-fixture\",\"DeepSeek:ApiKey\":\"deepseek-fixture\",\"Authentication:BearerToken\":\"ignored-fixture\"}")]
-    [InlineData("{\"openai\":{\"apikey\":\"azure-fixture\"},\"DeepSeek\":{\"ApiKey\":\"deepseek-fixture\"},\"Authentication\":{\"BearerToken\":\"ignored-fixture\"}}")]
-    [InlineData("\uFEFF{\"OpenAI:ApiKey\":\" azure-fixture \",\"DeepSeek:ApiKey\":\" deepseek-fixture \"}")]
+    [InlineData("{\"OpenAI:ApiKey\":\"openai-fixture\",\"DeepSeek:ApiKey\":\"deepseek-fixture\",\"Authentication:BearerToken\":\"ignored-fixture\"}")]
+    [InlineData("{\"openai\":{\"apikey\":\"openai-fixture\"},\"DeepSeek\":{\"ApiKey\":\"deepseek-fixture\"},\"Authentication\":{\"BearerToken\":\"ignored-fixture\"}}")]
+    [InlineData("\uFEFF{\"OpenAI:ApiKey\":\" openai-fixture \",\"DeepSeek:ApiKey\":\" deepseek-fixture \"}")]
     public void LoadsOnlyTheTwoProviderKeysIntoMemory(string source)
     {
         WithSource(source, (configuration, path) =>
         {
             configuration.AddProviderKeySource();
 
-            Assert.Equal("azure-fixture", configuration["OpenAI:ApiKey"]);
+            Assert.Equal("openai-fixture", configuration["OpenAI:ApiKey"]);
             Assert.Equal("deepseek-fixture", configuration["DeepSeek:ApiKey"]);
             Assert.Equal("existing-bearer-fixture", configuration["Authentication:BearerToken"]);
             Assert.Equal(Encoding.UTF8.GetBytes(source), File.ReadAllBytes(path));
@@ -26,7 +26,7 @@ public sealed class ProviderKeySourceTests
     }
 
     [Theory]
-    [InlineData("{\"OpenAI:ApiKey\":\"azure-fixture\"}")]
+    [InlineData("{\"OpenAI:ApiKey\":\"openai-fixture\"}")]
     [InlineData("{\"OpenAI:ApiKey\":null,\"DeepSeek:ApiKey\":\"deepseek-fixture\"}")]
     [InlineData("{\"OpenAI:ApiKey\":123,\"DeepSeek:ApiKey\":\"deepseek-fixture\"}")]
     [InlineData("{ invalid controlled fixture")]

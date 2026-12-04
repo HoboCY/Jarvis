@@ -744,7 +744,6 @@ export class InteractiveSession {
       ConnectionStrings: { Jarvis: runtime.ConnectionStrings__Jarvis },
       Authentication: { BearerToken: runtime.Authentication__BearerToken },
       OpenAI: {
-        AuthenticationMode: provider.openAi.authenticationMode,
         BaseUrl: provider.openAi.baseUrl,
         RealtimeModel: provider.openAi.realtimeModel,
         RealtimeVoice: provider.openAi.realtimeVoice,
@@ -1555,7 +1554,6 @@ export function reconcileBudget(budget, facts, providerPreflightCalls, reservedB
 function validateProviderShape(config) {
   const values = [
     config?.openAi?.apiKey,
-    config?.openAi?.authenticationMode,
     config?.openAi?.baseUrl,
     config?.openAi?.realtimeModel,
     config?.openAi?.realtimeVoice,

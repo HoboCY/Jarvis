@@ -188,15 +188,14 @@ uses separate fresh Codex authentication and does not read Provider keys.
 The credential loader reads `UserSecretsId` from
 `src/backend/Jarvis.Api/Jarvis.Api.csproj`, then reads the BOM-safe Secret
 Manager file at `~/.microsoft/usersecrets/<id>/secrets.json`. It selects only
-the approved Azure OpenAI Realtime and DeepSeek Responses fields. ASP.NET
+the approved OpenAI Realtime and DeepSeek Responses fields. ASP.NET
 double-underscore environment overrides remain available to standalone loader
 callers, but are disabled by the interactive runner. Unrelated database, local bearer, profile, and daily credentials are
 not copied, and `OPENAI_API_KEY` is not required.
 
-Provider policy accepts HTTPS Azure OpenAI endpoints on the official supported
-domains and `https://api.deepseek.com/` for DeepSeek. Authentication mode and
-model ids are explicit; an invalid endpoint or missing model blocks the run
-without substitution or fallback.
+Provider policy accepts HTTPS official OpenAI endpoints (`https://api.openai.com/`)
+and `https://api.deepseek.com/` for DeepSeek. Model ids are explicit; an invalid
+endpoint or missing model blocks the run without substitution or fallback.
 
 Every run gets a fresh owner-marked temporary root, loopback port, local API
 bearer, safety salt, SQLite path, Desktop profile, allowed root, and Codex

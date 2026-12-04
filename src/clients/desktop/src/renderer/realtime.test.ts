@@ -1322,7 +1322,7 @@ test("Desktop controller uses the injected session and preserves typed persisten
     await controller.connect({
       realtimeSessionId: "00000000-0000-0000-0000-000000000001",
       clientSecret: "ek_scripted",
-      webRtcUrl: "https://example.openai.azure.com/openai/v1/realtime/calls",
+      webRtcUrl: "https://api.openai.com/v1/realtime/calls",
       model: "model",
       voice: "voice",
       instructions: "server context with preferences"
@@ -1332,7 +1332,7 @@ test("Desktop controller uses the injected session and preserves typed persisten
     assert.deepEqual(fakeSession.connectInput, {
       apiKey: "ek_scripted",
       model: "model",
-      url: "https://example.openai.azure.com/openai/v1/realtime/calls"
+      url: "https://api.openai.com/v1/realtime/calls"
     });
     assert.deepEqual(lifecycle, ["connected:external-scripted"]);
 

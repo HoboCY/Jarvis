@@ -10,20 +10,12 @@ export const DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash";
 
 export function isAllowedOpenAiEndpoint(value) {
   const url = parseHttpsEndpoint(value);
-  if (url === null || url.port !== "" && url.port !== "443") {
+  if (url === null || (url.port !== "" && url.port !== "443")) {
     return false;
   }
 
-  const hostname = url.hostname.toLowerCase();
-  return hostname === "api.openai.com"
-    || isAzureHost(hostname);
-}
-
-export function isAzureHost(hostname) {
-  const normalized = String(hostname).toLowerCase();
-  return isSubdomainOf(normalized, "openai.azure.com")
-    || isSubdomainOf(normalized, "cognitiveservices.azure.com")
-    || isSubdomainOf(normalized, "services.ai.azure.com");
+  return url.hostname.toLowerCase() === "api.openai.com"
+    && (url.pathname === "/" || url.pathname === "/v1" || url.pathname === "/v1/");
 }
 
 export function isAllowedDeepSeekEndpoint(value) {
@@ -88,10 +80,4 @@ function hasControlCharacters(value) {
     }
   }
   return false;
-}
-
-function isSubdomainOf(hostname, suffix) {
-  return hostname.endsWith(`.${suffix}`)
-    && hostname.length > suffix.length + 1
-    && !hostname.includes("..");
 }

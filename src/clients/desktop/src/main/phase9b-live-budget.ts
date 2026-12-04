@@ -66,7 +66,7 @@ export type Phase9bLiveBudget = {
 };
 
 /**
- * Main-process-only request gate for the exact Azure Realtime WebRTC call.
+ * Main-process-only request gate for the exact OpenAI Realtime WebRTC call.
  * The renderer receives neither the descriptor nor the admission bearer.
  */
 export function createPhase9bRealtimeRequestGate(
@@ -415,8 +415,8 @@ function parseTrustedEndpoint(value: string): URL {
   }
   if (url.protocol !== "https:"
       || url.port.length !== 0
-      || !url.hostname.endsWith(".openai.azure.com")
-      || url.pathname !== "/openai/v1/realtime/calls"
+      || url.hostname !== "api.openai.com"
+      || url.pathname !== "/v1/realtime/calls"
       || url.search.length !== 0
       || url.hash.length !== 0) {
     throw liveBudgetError();

@@ -416,7 +416,7 @@ function validateProvider(value) {
     "summarizerModel"
   ]);
   if (!VERSION_PATTERN.test(value.electronVersion)
-      || value.realtimeProvider !== "AzureOpenAI"
+      || value.realtimeProvider !== "OpenAI"
       || value.responsesProvider !== "DeepSeek" && value.responsesProvider !== "OpenAI"
       || !boundedIdentifier(value.realtimeModel)
       || !boundedIdentifier(value.realtimeVoice)
