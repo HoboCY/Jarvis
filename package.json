@@ -37,6 +37,7 @@
     "phase9b:live-batch": "node eng/live/phase9b/live.mjs",
     "phase9b:validate-live-evidence": "node eng/live/phase9b/validate-live-evidence.mjs",
     "package:desktop:mac": "bash eng/scripts/package-desktop-macos.sh",
+    "package:desktop:mac:standalone": "pnpm --filter @jarvis/desktop run package:mac:standalone",
     "publish:services:mac": "eng/scripts/publish-macos-arm64.sh"
   }
 }
