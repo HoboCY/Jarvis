@@ -285,9 +285,13 @@ public sealed class TextAgentService(
 
         if (!runtimeResult.Succeeded || string.IsNullOrWhiteSpace(runtimeResult.AssistantText))
         {
-            return runtimeResult with { Succeeded = false, ErrorMessage = runtimeResult.ErrorMessage
+            return runtimeResult with
+            {
+                Succeeded = false,
+                ErrorMessage = runtimeResult.ErrorMessage
                 ?? (string.IsNullOrWhiteSpace(runtimeResult.ErrorCode) ? "The backend agent harness did not produce an assistant reply."
-                    : $"Agent harness failed ({runtimeResult.ErrorCode}).") };
+                    : $"Agent harness failed ({runtimeResult.ErrorCode}).")
+            };
         }
 
         var reply = runtimeResult.AssistantText.Trim();

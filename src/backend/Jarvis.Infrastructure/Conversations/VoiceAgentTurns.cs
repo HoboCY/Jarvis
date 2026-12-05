@@ -162,9 +162,19 @@ public sealed class VoiceAgentTurns(JarvisDbContext db, TimeProvider clock, Voic
         conversation.RecordActivity(now);
         var eventId = Guid.CreateVersion7();
         const string type = "message.assistant.created";
-        db.OutboxMessages.Add(OutboxMessage.Create(eventId, type, JsonSerializer.Serialize(new {
-            eventId, occurredAt = now, type, payload = new { userId = conversation.UserId, conversationId = conversation.Id,
-                messageId = reply.Id, sequence = reply.Sequence, voiceTurn = true }
+        db.OutboxMessages.Add(OutboxMessage.Create(eventId, type, JsonSerializer.Serialize(new
+        {
+            eventId,
+            occurredAt = now,
+            type,
+            payload = new
+            {
+                userId = conversation.UserId,
+                conversationId = conversation.Id,
+                messageId = reply.Id,
+                sequence = reply.Sequence,
+                voiceTurn = true
+            }
         }), now));
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
