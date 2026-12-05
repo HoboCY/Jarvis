@@ -59,6 +59,20 @@ test("MobileSignalRConnection forwards foreground events and refreshes after rec
     payload: { conversationId: "conversation-1", summaryId: "summary-1", entityVersion: 2 }
   });
   assert.equal(feed.events, 2);
+  const replyUpdates: unknown[] = [];
+  const unsubscribe = client.onAssistantReplyUpdated(update => replyUpdates.push(update));
+  const replyEvent = {
+    eventId: "event-3",
+    occurredAt: 3,
+    type: "message.assistant.created",
+    payload: { conversationId: "conversation-1", messageId: "message-1", sequence: 2, voiceTurn: false }
+  };
+  connection.emit("message.assistant.created", replyEvent);
+  connection.emit("message.assistant.created", { eventId: "event-4" });
+  unsubscribe();
+  connection.emit("message.assistant.created", replyEvent);
+  assert.deepEqual(replyUpdates, [{ conversationId: "conversation-1", voiceTurn: false }]);
+  assert.equal(feed.events, 2);
   connection.reconnectHandlers[0]!();
   await client.whenIdle();
   assert.equal(feed.recoveries, 1);

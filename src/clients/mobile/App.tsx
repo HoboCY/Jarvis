@@ -44,6 +44,7 @@ type MobileServices = {
 
 type MobileSafeDevice = { deviceId: string; name?: string; status: string; platform?: string };
 type MobileVoiceReply = { conversationId: string; sessionId: string; text: string; receipt: VoiceTurnReceipt };
+type MobileMessage = { id: string; conversationId: string; realtimeSessionId: string | null; role: string; text: string | null; status: string };
 
 type MobileEmailAccount = {
   provider: "outlook" | "gmail";
@@ -223,7 +224,8 @@ export default function App(): React.JSX.Element {
   const [monitorUseAi, setMonitorUseAi] = useState(true);
   const [monitorSummary, setMonitorSummary] = useState<string>();
   const [voiceReplies, setVoiceReplies] = useState<MobileVoiceReply[]>([]);
-  const [lastAgentReply, setLastAgentReply] = useState<string>();
+  const [messages, setMessages] = useState<MobileMessage[]>([]);
+  const conversationRefresh = useRef(0);
   const [lastTurnTiming, setLastTurnTiming] = useState<{ sentAtMs: number; repliedAtMs: number }>();
   const [, setFeedRevision] = useState(0);
 
@@ -232,6 +234,17 @@ export default function App(): React.JSX.Element {
     setNotificationCount(services.feed.notifications.length);
     setApprovalCount(services.feed.approvals.length);
     setFeedRevision(value => value + 1);
+  }
+
+  async function refreshConversation(id: string): Promise<void> {
+    const generation = ++conversationRefresh.current;
+    try {
+      const value = await services.session.getJson<{ messages: MobileMessage[] }>(`/api/v1/conversations/${encodeURIComponent(id)}`);
+      // An older read must not overwrite a newer one.
+      if (generation === conversationRefresh.current) setMessages(value.messages);
+    } catch {
+      // Best effort: the next reply update, typed turn or return to the foreground reads it again.
+    }
   }
 
   async function loadDesktopDevices(): Promise<MobileSafeDevice[]> {
@@ -405,6 +418,11 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => services.feed.subscribe(syncFeedState), [services]);
 
+  // A reply changes after it was first shown when a delegated background task writes its result back into it.
+  useEffect(() => services.signalR.onAssistantReplyUpdated(update => {
+    if (services.conversation.shouldRefreshOn(update)) void refreshConversation(update.conversationId);
+  }), [services]);
+
   useEffect(() => services.audio.onRouteChanged(setAudioRoute), [services]);
 
   useEffect(() => {
@@ -412,6 +430,9 @@ export default function App(): React.JSX.Element {
       services.voice.setForeground(state === "active");
       if (state === "active") {
         void refreshEmailAccounts();
+        // SignalR is foreground-only, so reply updates pushed while backgrounded were missed.
+        const openConversationId = services.conversation.conversationId;
+        if (openConversationId) void refreshConversation(openConversationId);
       } else {
         void services.stopVoice().catch(() => undefined);
         setVoiceSessionId(undefined);
@@ -436,7 +457,8 @@ export default function App(): React.JSX.Element {
       setMobileDeviceId(undefined);
       setConversationId(undefined);
       setVoiceReplies([]);
-      setLastAgentReply(undefined);
+      setMessages([]);
+      setLastTurnTiming(undefined);
       setVoiceSessionId(undefined);
       setVoiceMuted(false);
       setEndpointReady(true);
@@ -559,16 +581,19 @@ export default function App(): React.JSX.Element {
     setStatus("Jarvis 思考中…");
     try {
       if (!conversationId) setConversationId((await services.conversation.open()).id);
-      const result = await services.conversation.sendTyped(text, preferredDeviceId);
+      await services.conversation.sendTyped(text, preferredDeviceId);
       const repliedAtMs = Date.now();
       setDraft("");
-      setLastAgentReply(result.assistantText);
       setLastTurnTiming({ sentAtMs, repliedAtMs });
       await services.feed.refresh();
       syncFeedState();
       setStatus("Agent 已回复");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "发送失败");
+    } finally {
+      // Also after a failure: a failed turn stays in the conversation as a failed reply, and the draft is kept for resending.
+      const openConversationId = services.conversation.conversationId;
+      if (openConversationId) void refreshConversation(openConversationId);
     }
   }
 
@@ -668,7 +693,8 @@ export default function App(): React.JSX.Element {
       await services.logout();
       setPairingCode("");
       setVoiceReplies([]);
-      setLastAgentReply(undefined);
+      setMessages([]);
+      setLastTurnTiming(undefined);
       setConversationId(undefined);
       setMobileDeviceId(undefined);
       setDesktopDevices([]);
@@ -771,15 +797,17 @@ export default function App(): React.JSX.Element {
             <Text>{voiceReply.receipt.assistantText ?? "处理中…"}</Text>
           </View>
         ))}
-        {lastAgentReply ? (
-          <View>
-            {lastTurnTiming ? (
-              <Text style={styles.hint}>
-                发出 {new Date(lastTurnTiming.sentAtMs).toLocaleTimeString()} · 返回 {new Date(lastTurnTiming.repliedAtMs).toLocaleTimeString()}
-              </Text>
-            ) : null}
-            <Text style={styles.hint}>Jarvis：{lastAgentReply}</Text>
-          </View>
+        {/* Voice turns are listed above from their receipts; these are the typed turns of the same conversation. */}
+        {messages.filter(message => message.conversationId === conversationId && !message.realtimeSessionId
+          && (message.role === "user" || message.role === "assistant")).map(message => (
+          <Text key={message.id} style={styles.hint}>
+            {message.role === "user" ? "我" : "Jarvis"}{message.status === "failed" ? "（失败）" : ""}：{message.text ?? "处理中…"}
+          </Text>
+        ))}
+        {lastTurnTiming ? (
+          <Text style={styles.hint}>
+            发出 {new Date(lastTurnTiming.sentAtMs).toLocaleTimeString()} · 返回 {new Date(lastTurnTiming.repliedAtMs).toLocaleTimeString()}
+          </Text>
         ) : null}
         <View style={styles.row}>
           <Button title="发送文字" onPress={() => void send()} />
