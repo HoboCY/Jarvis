@@ -192,6 +192,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
 
     private void DeleteDatabaseFiles()
     {
+        // Windows keeps pooled connections' file handles open, which makes the delete below fail.
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         foreach (var path in new[] { DatabasePath, $"{DatabasePath}-wal", $"{DatabasePath}-shm" })
         {
             if (File.Exists(path))
