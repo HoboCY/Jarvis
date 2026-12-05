@@ -1,5 +1,5 @@
-const fs = require("node:fs");
-const path = require("node:path");
+const fs = process.getBuiltinModule("node:fs");
+const path = process.getBuiltinModule("node:path");
 
 const bundledApiDir = process.env.JARVIS_BUNDLED_API_DIR
   ? path.resolve(process.env.JARVIS_BUNDLED_API_DIR)
