@@ -1,6 +1,7 @@
 # ADR-011：后端采用 Microsoft Agent Framework + Harness 与 Tool Plugin 架构
 
 - 状态：已接受并落地（演进 [ADR-009](./ADR-009-no-generic-repository-heavy-agent-framework.md)）
+- 后续演进见 [ADR-012 语音和文字共用后端 Agent](./ADR-012-backend-agent-voice-turns.md)。
 - 决策：
   1. 后端文本 Agent 主脑采用 **Microsoft Agent Framework**（`Microsoft.Agents.AI 1.28.0` + `Microsoft.Extensions.AI 10.11.1` + `Microsoft.Extensions.AI.OpenAI 10.11.1` + `OpenAI 2.14.0`）配合显式 **Harness 中间件层（`JarvisAgentHarness`）** 驱动对话与多步工具调用；Harness 统一治理单轮工具调用上限（8 次）、超时控制、错误收敛与结构化日志（`[LoggerMessage]`）。
   2. 保持 Clean Architecture 单向依赖边界：`Jarvis.Domain` 维持零外部依赖（新增 `EmailConnection` 与 `Message.CreateAssistantTextMessage`），`Jarvis.Application` 只定义框架无关端口（`ITextAgentRuntime`、`ITextAgentStore`、`IEmailProviderClient`、`IEmailConnectionStore`、`IEmailOAuthService`、`IEmailTokenProtector`）与核心用例，所有 MAF / MEAI 适配、Harness 管道与 `AIFunction` Tool 插件封装在 `Jarvis.Infrastructure` 中。

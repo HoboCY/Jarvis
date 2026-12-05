@@ -27,13 +27,13 @@ public sealed class OpenAiRealtimeClientSecretProvider(
             new RealtimeSessionRequest(
                 "realtime",
                 settings.RealtimeModel,
-                request.Context.AsPrompt(),
-                RealtimeTools.All,
-                "auto",
+                "Transcribe the user. Speak only the exact text supplied for playback by Jarvis.",
+                [],
+                "none",
                 new AudioOptions(
                     new InputAudioOptions(
                         new TranscriptionOptions("gpt-4o-mini-transcribe"),
-                        new TurnDetectionOptions("server_vad", true, true)),
+                        new TurnDetectionOptions("server_vad", false, true)),
                     new OutputAudioOptions(voice)),
                 new TracingOptions(
                     "jarvis-realtime",
@@ -132,7 +132,7 @@ public sealed class OpenAiRealtimeClientSecretProvider(
         [property: JsonPropertyName("type")] string Type,
         [property: JsonPropertyName("model")] string Model,
         [property: JsonPropertyName("instructions")] string Instructions,
-        [property: JsonPropertyName("tools")] IReadOnlyList<RealtimeTool> Tools,
+        [property: JsonPropertyName("tools")] IReadOnlyList<object> Tools,
         [property: JsonPropertyName("tool_choice")] string ToolChoice,
         [property: JsonPropertyName("audio")] AudioOptions Audio,
         [property: JsonPropertyName("tracing")] TracingOptions Tracing);
@@ -160,89 +160,6 @@ public sealed class OpenAiRealtimeClientSecretProvider(
         [property: JsonPropertyName("workflow_name")] string WorkflowName,
         [property: JsonPropertyName("group_id")] string? GroupId,
         [property: JsonPropertyName("metadata")] IReadOnlyDictionary<string, string> Metadata);
-
-    private sealed record RealtimeTool(
-        [property: JsonPropertyName("type")] string Type,
-        [property: JsonPropertyName("name")] string Name,
-        [property: JsonPropertyName("description")] string Description,
-        [property: JsonPropertyName("parameters")] object Parameters);
-
-    private static class RealtimeTools
-    {
-        private static readonly object DelegateTaskParameters = new
-        {
-            type = "object",
-            properties = new
-            {
-                goal = new { type = "string" },
-                expectedOutput = new { type = new[] { "string", "null" } },
-                requiredCapabilities = new { type = "array", items = new { type = "string" } },
-                preferredDeviceId = new { type = new[] { "string", "null" }, format = "uuid" },
-                sourceMessageIds = new { type = "array", items = new { type = "string", format = "uuid" } },
-                attachmentRefs = new { type = "array", items = new { type = "string" } },
-                capabilityEnvelope = new
-                {
-                    type = new[] { "object", "null" },
-                    properties = new
-                    {
-                        readFiles = new { type = "boolean" },
-                        writeFiles = new { type = "boolean" },
-                        runCommands = new { type = "boolean" },
-                        network = new { type = "boolean" },
-                        allowedRoots = new
-                        {
-                            type = "array",
-                            items = new { type = "string", minLength = 1, maxLength = 4_000 },
-                            maxItems = 20
-                        }
-                    },
-                    required = new[] { "readFiles", "writeFiles", "runCommands", "network", "allowedRoots" },
-                    additionalProperties = false
-                }
-            },
-            required = new[]
-            {
-                "goal",
-                "expectedOutput",
-                "requiredCapabilities",
-                "preferredDeviceId",
-                "sourceMessageIds",
-                "attachmentRefs",
-                "capabilityEnvelope"
-            },
-            additionalProperties = false
-        };
-
-        private static readonly object TaskIdParameters = new
-        {
-            type = "object",
-            properties = new
-            {
-                taskId = new { type = "string", format = "uuid" }
-            },
-            required = new[] { "taskId" },
-            additionalProperties = false
-        };
-
-        private static readonly object RememberFactParameters = new
-        {
-            type = "object",
-            properties = new
-            {
-                fact = new { type = "string" }
-            },
-            required = new[] { "fact" },
-            additionalProperties = false
-        };
-
-        public static IReadOnlyList<RealtimeTool> All =
-        [
-            new("function", "delegate_task", "Queue work in the backend; never claim it completed.", DelegateTaskParameters),
-            new("function", "get_task_status", "Read the status of an existing backend task.", TaskIdParameters),
-            new("function", "cancel_task", "Request cancellation of an existing backend task.", TaskIdParameters),
-            new("function", "remember_fact", "Ask the backend to validate a memory fact; unavailable in Phase 2.", RememberFactParameters)
-        ];
-    }
 
     private sealed record ClientSecretResponse(
         [property: JsonPropertyName("value")] string? Value,

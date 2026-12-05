@@ -122,6 +122,8 @@ type Message = {
   role: string;
   text: string | null;
   status: string;
+  voiceAcknowledgement?: string | null;
+  realtimeSessionId?: string | null;
   inputModality?: string | null;
   outputModality?: string | null;
   startedAtMs: number | null;
@@ -656,6 +658,8 @@ function messageFrom(value: unknown): Message {
     role: String(item.role),
     text: typeof item.text === "string" ? item.text : null,
     status: String(item.status),
+    voiceAcknowledgement: typeof item.voiceAcknowledgement === "string" ? item.voiceAcknowledgement : null,
+    realtimeSessionId: typeof item.realtimeSessionId === "string" ? item.realtimeSessionId : null,
     inputModality: typeof item.inputModality === "string" ? item.inputModality : null,
     outputModality: typeof item.outputModality === "string" ? item.outputModality : null,
     startedAtMs: typeof item.startedAtMs === "number" ? item.startedAtMs : null,
@@ -808,6 +812,9 @@ export function App() {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | undefined>();
   const [allowWriteFiles, setAllowWriteFiles] = useState(false);
   const [allowRunCommands, setAllowRunCommands] = useState(false);
+  const voiceRefreshGeneration = useRef(0);
+  const voiceWorkspace = useRef({ workspaceRoot, allowWriteFiles, allowRunCommands });
+  voiceWorkspace.current = { workspaceRoot, allowWriteFiles, allowRunCommands };
   const [recentConversations, setRecentConversations] = useState<readonly ConversationSummaryItem[]>([]);
   const [emailAccounts, setEmailAccounts] = useState<readonly DesktopEmailAccount[]>([]);
   const [emailBusyProvider, setEmailBusyProvider] = useState<"outlook" | "gmail" | undefined>();
@@ -972,6 +979,15 @@ export function App() {
           && (value as Record<string, unknown>).type === "email.connectionUpdated") {
           setEmailNotice(undefined);
           void refreshEmailAccounts();
+          return;
+        }
+
+        if (value && typeof value === "object" && (value as { type?: string }).type === "message.assistant.created") {
+          const payload = (value as { payload?: { conversationId?: string; voiceTurn?: boolean } }).payload;
+          if (payload?.voiceTurn && payload.conversationId === conversationRef.current?.id && payload.conversationId) {
+            const id = payload.conversationId;
+            void refreshVoiceConversation(id, conversationCoordinator.current!.capture(id));
+          }
           return;
         }
 
@@ -1170,6 +1186,17 @@ export function App() {
       next,
       conversationCoordinator.current!.currentGeneration,
       expectedConversationId);
+  }
+
+  async function refreshVoiceConversation(id: string, selection: ConversationSelectionSnapshot): Promise<void> {
+    const generation = ++voiceRefreshGeneration.current;
+    try {
+      const value = await window.jarvis.getConversation(id);
+      if (generation === voiceRefreshGeneration.current) setActiveConversationFromBinding(conversationFrom(value), selection, id);
+    } catch (reason) {
+      if (conversationCoordinator.current!.owns(selection, conversationRef.current?.id, shutdownStarted.current))
+        setError(desktopActionMessage(reason));
+    }
   }
 
   async function persistConversationSelection(
@@ -1558,6 +1585,23 @@ export function App() {
       nextController = new DesktopRealtimeController(
         activeConversation.id,
         {
+          voiceTurns: {
+            submit: input => {
+              requireConversationOwnership();
+              const policy = voiceWorkspace.current;
+              return window.jarvis.sendTextTurn!({
+                conversationId, realtimeSessionId: input.sessionId, clientRequestId: input.itemId,
+                text: input.text, idempotencyKey: input.itemId, preferredDeviceId: activeDevice.deviceId,
+                allowedRoots: policy.workspaceRoot ? [policy.workspaceRoot] : [],
+                allowWriteFiles: Boolean(policy.workspaceRoot) && policy.allowWriteFiles,
+                allowRunCommands: Boolean(policy.workspaceRoot) && policy.allowRunCommands,
+                allowNetwork: false
+              });
+            },
+            get: turnId => window.jarvis.getVoiceTurn(conversationId, turnId),
+            changed: () => { if (ownsConversation()) void refreshVoiceConversation(conversationId, conversationSelection!); },
+            error: message => { if (ownsConversation()) setError(message); }
+          },
           markConnected: input => window.jarvis.realtimeConnected(input),
           markEnded: input => window.jarvis.realtimeEnded(input),
           ingest: async input => {
@@ -2076,10 +2120,8 @@ export function App() {
       shutdownStarted.current);
 
     // Route normal typed messages directly to the backend MAF Agent Harness (with email/task/memory tools).
-    // Preserve the Realtime typed-fixture path only when Phase 9B live voice observation is explicitly active
-    // or when the text-turn bridge is unavailable.
-    const preferRealtimeTypedFixture = Boolean(window.jarvisPhase9b)
-      || typeof window.jarvis.sendTextTurn !== "function";
+    // Preserve the Realtime typed-fixture path only during explicit Phase 9B live observation.
+    const preferRealtimeTypedFixture = Boolean(window.jarvisPhase9b);
     if (preferRealtimeTypedFixture
       && canSendRealtimeText(status, connectGate.current?.isRunning ?? false)
       && activeController
@@ -2119,9 +2161,9 @@ export function App() {
       return;
     }
 
-    // Text-First Agent mode: send directly to the backend MAF Harness without requiring voice.
-    if (typeof window.jarvis.sendTextTurn !== "function" || !ownsActiveConversation()) {
-      setError("后端纯文本 Agent 尚未就绪，请先连接后端或语音会话。");
+    if (!ownsActiveConversation()) return;
+    if (typeof window.jarvis.sendTextTurn !== "function") {
+      setError("后端 Agent 尚未就绪，请检查后端连接。");
       return;
     }
 
@@ -2748,8 +2790,12 @@ export function App() {
                               role={role}
                               timestampMs={timestampMs}
                               duration={duration ? `耗时 ${duration}` : undefined}
-                              status={messageStatusLabel(message.status)}
+                              status={message.voiceAcknowledgement && ["pending", "streaming"].includes(message.status.toLowerCase())
+                                ? "处理中" : messageStatusLabel(message.status)}
                             />
+                            {message.voiceAcknowledgement && message.voiceAcknowledgement !== message.text && (
+                              <p className="message-text">{message.voiceAcknowledgement}</p>
+                            )}
                             {fromAssistant ? (
                               <MarkdownMessage content={message.text ?? "（无文字内容）"} />
                             ) : (

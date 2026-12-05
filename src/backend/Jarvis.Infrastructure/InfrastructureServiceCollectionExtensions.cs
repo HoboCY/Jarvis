@@ -257,6 +257,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAgentToolPlugin, MemoryToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, EmailTriageToolPlugin>();
         services.AddScoped<ITextAgentRuntime, JarvisAgentHarness>();
+        services.AddScoped<VoiceAgentTurns>();
+        services.AddScoped<IVoiceAgentTurns>(sp => sp.GetRequiredService<VoiceAgentTurns>());
+        services.AddSingleton<VoiceAgentWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<VoiceAgentWorker>());
         services.AddScoped<ITextAgentStore, EfTextAgentStore>();
         services.AddScoped<TextAgentService>();
         services.AddOptions<SummaryWorkerOptions>()

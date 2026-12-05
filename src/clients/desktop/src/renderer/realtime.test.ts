@@ -2651,3 +2651,47 @@ test("persistence failure blocks rotation until the same event batch retries", a
     await controller.disconnect();
   }
 });
+
+test("production microphone transcript goes to the backend once and playback transcripts stay out of history", async () => {
+  const session = new FakeSession();
+  const inputs: string[] = [];
+  const ingested: unknown[] = [];
+  const controller = new DesktopRealtimeController("conversation", {
+    markConnected: async () => undefined, markEnded: async () => undefined,
+    ingest: async input => { ingested.push(input); },
+    voiceTurns: {
+      submit: async input => {
+        inputs.push(input.text);
+        return { turnId: "00000000-0000-4000-8000-000000000001", status: "completed",
+          acknowledgement: "收到", assistantText: "没有新邮件" };
+      },
+      get: assert.fail, changed: () => undefined, error: assert.fail
+    }
+  }, () => undefined, undefined, agent => {
+    assert.equal(agent.tools.length, 0);
+    return session as unknown as RealtimeSession;
+  });
+  try {
+    await controller.connect({ realtimeSessionId: "00000000-0000-4000-8000-000000000012",
+      clientSecret: "scripted", model: "test", voice: "voice", instructions: "context" });
+    const event = { type: "conversation.item.input_audio_transcription.completed", item_id: "input", transcript: "帮我看看新邮件" };
+    session.transport.emit("*", event);
+    session.transport.emit("*", event);
+    await new Promise<void>(r => setImmediate(r));
+    session.transport.emit("audio_transcript_delta", { itemId: "speech", delta: "朗读文字" });
+    session.transport.emit("turn_done", { response: { output: [{ id: "speech" }] } });
+    await controller.flushPendingPersistence();
+    assert.deepEqual(inputs, ["帮我看看新邮件"]);
+    assert.deepEqual(ingested, []);
+    assert.equal(session.transport.sentEvents.length, 1);
+    // A legacy backend omits spokenText. The desktop must not send its email result to Realtime.
+    const first = session.transport.sentEvents[0] as { response: { metadata: { jarvis_playback: string } } };
+    session.transport.emit("*", { type: "response.created", response: { id: "ack", metadata: first.response.metadata } });
+    session.transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "ack" });
+    assert.equal(session.transport.sentEvents.length, 2);
+    assert.match(JSON.stringify(session.transport.sentEvents[1]), /回复已发到当前对话/);
+    assert.doesNotMatch(JSON.stringify(session.transport.sentEvents), /没有新邮件/);
+  } finally {
+    await controller.disconnect();
+  }
+});

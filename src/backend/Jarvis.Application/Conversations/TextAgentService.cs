@@ -49,12 +49,15 @@ public sealed record TextAgentRuntimeRequest(
     bool AllowRunCommands,
     bool AllowNetwork);
 
+public enum VoiceReplyKind { Unspecified, TaskResult, Dialogue, NeedsInput, Incomplete }
+
 public sealed record TextAgentRuntimeResult(
     bool Succeeded,
     string AssistantText,
     IReadOnlyList<TextAgentActionResult> Actions,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    VoiceReplyKind ReplyKind = VoiceReplyKind.Unspecified);
 
 /// <summary>
 /// Application port for the backend Agent Harness (implemented in Jarvis.Infrastructure
@@ -81,6 +84,7 @@ public interface ITextAgentStore
         Guid conversationId,
         ContextAssembler assembler,
         string fixedInstructions,
+        long beforeSequence,
         CancellationToken cancellationToken);
 
     Task<TextAgentAssistantSaveResult> SaveAssistantReplyAsync(
@@ -153,33 +157,10 @@ public sealed class TextAgentService(
             return Invalid("The Idempotency-Key header is too long.");
         }
 
-        if (request is null)
+        if (!TryNormalize(request, out var normalizedRequest, out var validationError))
         {
-            return Invalid("The request body is required.");
+            return Invalid(validationError);
         }
-
-        if (string.IsNullOrWhiteSpace(request.ClientRequestId) || request.ClientRequestId.Trim().Length > MaxClientRequestIdLength)
-        {
-            return Invalid("clientRequestId is required and must be at most 200 characters.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > MaxMessageLength)
-        {
-            return Invalid("text is required and must be at most 100000 characters.");
-        }
-
-        var normalizedRoots = NormalizeRoots(request.AllowedRoots, out var rootError);
-        if (rootError is not null)
-        {
-            return Invalid(rootError);
-        }
-
-        var normalizedRequest = request with
-        {
-            ClientRequestId = request.ClientRequestId.Trim(),
-            Text = request.Text.Trim(),
-            AllowedRoots = normalizedRoots
-        };
         var requestHash = RequestHash.Create(normalizedRequest);
 
         var replay = await store.FindTurnReplayAsync(
@@ -229,19 +210,28 @@ public sealed class TextAgentService(
         var userMessageId = typedResult.Value.MessageId;
         var userMessageSequence = typedResult.Value.Sequence;
 
-        // Deterministic /task command fast-path: delegate directly without extra LLM round-trip.
+        var result = await RunAcceptedTurnAsync(userId, conversationId, normalizedKey, normalizedRequest,
+            userMessageId, userMessageSequence, voice: false, cancellationToken);
+        if (result is null)
+        {
+            return new TextAgentTurnOperation(TextAgentTurnStatus.NotFound);
+        }
+        if (!result.Succeeded)
+        {
+            return new TextAgentTurnOperation(TextAgentTurnStatus.ProviderFailed, Detail: result.ErrorMessage);
+        }
+        return await PersistTurnResultAsync(userId, conversationId, normalizedKey, requestHash, userMessageId,
+            userMessageSequence, result.AssistantText, result.Actions, cancellationToken);
+    }
+
+    public async Task<TextAgentRuntimeResult?> RunAcceptedTurnAsync(
+        Guid userId, Guid conversationId, string normalizedKey, TextAgentTurnRequest normalizedRequest,
+        Guid userMessageId, long userMessageSequence, bool voice, CancellationToken cancellationToken)
+    {
         if (TryExtractExplicitTaskGoal(normalizedRequest.Text, out var explicitGoal))
         {
-            return await ExecuteExplicitTaskTurnAsync(
-                userId,
-                conversationId,
-                normalizedKey,
-                requestHash,
-                normalizedRequest,
-                userMessageId,
-                userMessageSequence,
-                explicitGoal,
-                cancellationToken);
+            return await ExecuteExplicitTaskTurnAsync(userId, conversationId, normalizedKey, normalizedRequest,
+                userMessageId, explicitGoal, cancellationToken);
         }
 
         var context = await store.GetContextAsync(
@@ -249,15 +239,25 @@ public sealed class TextAgentService(
             conversationId,
             contextAssembler,
             TextAgentFixedInstructions,
+            userMessageSequence,
             cancellationToken);
         if (context is null)
         {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.NotFound);
+            return null;
         }
 
         var systemInstructions = BuildSystemInstructions(context, normalizedRequest);
-        // RecentMessages includes the user message we just saved at the end; pass prior turns as history.
-        var priorHistory = TrimTrailingCurrentUserMessage(context.RecentMessages, normalizedRequest.Text);
+        if (voice)
+        {
+            systemInstructions += "\n" + """
+                Write the complete answer for the conversation, including the actual outcome and any partial failures.
+                Start your final answer with exactly one of the following labels on its own line, followed by the user-facing text:
+                TASK_RESULT for finished work, including searches, drafts and summaries made without tools.
+                DIALOGUE for an ordinary conversational answer. NEEDS_INPUT for a concise question required to proceed.
+                INCOMPLETE if the requested work could not be fully performed.
+                For DIALOGUE and NEEDS_INPUT, write a natural spoken reply and keep task results in the written deliverable.
+                """;
+        }
 
         TextAgentRuntimeResult runtimeResult;
         try
@@ -270,9 +270,9 @@ public sealed class TextAgentService(
                     TurnIdempotencyKey: normalizedKey,
                     UserText: normalizedRequest.Text,
                     SystemInstructions: systemInstructions,
-                    HistoryMessages: priorHistory,
+                    HistoryMessages: context.RecentMessages,
                     PreferredDeviceId: normalizedRequest.PreferredDeviceId,
-                    AllowedRoots: normalizedRoots,
+                    AllowedRoots: normalizedRequest.AllowedRoots ?? [],
                     AllowWriteFiles: normalizedRequest.AllowWriteFiles,
                     AllowRunCommands: normalizedRequest.AllowRunCommands,
                     AllowNetwork: normalizedRequest.AllowNetwork),
@@ -280,47 +280,42 @@ public sealed class TextAgentService(
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            return new TextAgentTurnOperation(
-                TextAgentTurnStatus.ProviderFailed,
-                Detail: "The backend agent harness failed to complete this turn.");
+            return new(false, "", [], ErrorMessage: "The backend agent harness failed to complete this turn.");
         }
 
         if (!runtimeResult.Succeeded || string.IsNullOrWhiteSpace(runtimeResult.AssistantText))
         {
-            return new TextAgentTurnOperation(
-                TextAgentTurnStatus.ProviderFailed,
-                Detail: runtimeResult.ErrorMessage
-                    ?? (string.IsNullOrWhiteSpace(runtimeResult.ErrorCode)
-                        ? "The backend agent harness did not produce an assistant reply."
-                        : $"Agent harness failed ({runtimeResult.ErrorCode})."));
+            return runtimeResult with { Succeeded = false, ErrorMessage = runtimeResult.ErrorMessage
+                ?? (string.IsNullOrWhiteSpace(runtimeResult.ErrorCode) ? "The backend agent harness did not produce an assistant reply."
+                    : $"Agent harness failed ({runtimeResult.ErrorCode}).") };
         }
 
-        var boundedReply = runtimeResult.AssistantText.Length <= MaxMessageLength
-            ? runtimeResult.AssistantText.Trim()
-            : runtimeResult.AssistantText.Trim()[..MaxMessageLength];
-
-        return await PersistTurnResultAsync(
-            userId,
-            conversationId,
-            normalizedKey,
-            requestHash,
-            userMessageId,
-            userMessageSequence,
-            boundedReply,
-            runtimeResult.Actions,
-            cancellationToken);
+        var reply = runtimeResult.AssistantText.Trim();
+        var kind = VoiceReplyKind.Unspecified;
+        if (voice)
+        {
+            var newline = reply.IndexOf('\n');
+            var label = newline < 0 ? reply : reply[..newline].TrimEnd('\r');
+            kind = label switch
+            {
+                "TASK_RESULT" => VoiceReplyKind.TaskResult,
+                "DIALOGUE" => VoiceReplyKind.Dialogue,
+                "NEEDS_INPUT" => VoiceReplyKind.NeedsInput,
+                "INCOMPLETE" => VoiceReplyKind.Incomplete,
+                _ => VoiceReplyKind.Unspecified
+            };
+            if (kind != VoiceReplyKind.Unspecified)
+            {
+                if (newline < 0) return runtimeResult with { Succeeded = false, ErrorCode = "agent_empty_response" };
+                reply = reply[(newline + 1)..].TrimStart();
+            }
+        }
+        return runtimeResult with { AssistantText = reply.Length > MaxMessageLength ? reply[..MaxMessageLength] : reply, ReplyKind = kind };
     }
 
-    private async Task<TextAgentTurnOperation> ExecuteExplicitTaskTurnAsync(
-        Guid userId,
-        Guid conversationId,
-        string normalizedKey,
-        string requestHash,
-        TextAgentTurnRequest request,
-        Guid userMessageId,
-        long userMessageSequence,
-        string goal,
-        CancellationToken cancellationToken)
+    private async Task<TextAgentRuntimeResult> ExecuteExplicitTaskTurnAsync(
+        Guid userId, Guid conversationId, string normalizedKey, TextAgentTurnRequest request,
+        Guid userMessageId, string goal, CancellationToken cancellationToken)
     {
         var hasRoots = request.AllowedRoots is { Count: > 0 };
         var capabilities = hasRoots
@@ -373,16 +368,7 @@ public sealed class TextAgentService(
             assistantText = $"未能创建后台任务：{detail}";
         }
 
-        return await PersistTurnResultAsync(
-            userId,
-            conversationId,
-            normalizedKey,
-            requestHash,
-            userMessageId,
-            userMessageSequence,
-            assistantText,
-            actions,
-            cancellationToken);
+        return new(true, assistantText, actions);
     }
 
     private async Task<TextAgentTurnOperation> PersistTurnResultAsync(
@@ -444,25 +430,6 @@ public sealed class TextAgentService(
             workspaceSection);
     }
 
-    private static IReadOnlyList<ContextMessage> TrimTrailingCurrentUserMessage(
-        IReadOnlyList<ContextMessage> messages,
-        string currentUserText)
-    {
-        if (messages.Count == 0)
-        {
-            return Array.Empty<ContextMessage>();
-        }
-
-        var last = messages[^1];
-        if (string.Equals(last.Role, "User", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(last.Text.Trim(), currentUserText, StringComparison.Ordinal))
-        {
-            return messages.Take(messages.Count - 1).ToArray();
-        }
-
-        return messages;
-    }
-
     private static string Section(string title, string content) =>
         string.IsNullOrWhiteSpace(content) ? $"[{title}: none]" : $"[{title}]\n{content}";
 
@@ -502,6 +469,44 @@ public sealed class TextAgentService(
         }
 
         goal = remainder;
+        return true;
+    }
+
+    public static bool TryNormalize(TextAgentTurnRequest? request, out TextAgentTurnRequest normalized, out string error)
+    {
+        normalized = null!;
+        error = string.Empty;
+        if (request is null)
+        {
+            error = "The request body is required.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ClientRequestId) || request.ClientRequestId.Trim().Length > MaxClientRequestIdLength)
+        {
+            error = "clientRequestId is required and must be at most 200 characters.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > MaxMessageLength)
+        {
+            error = "text is required and must be at most 100000 characters.";
+            return false;
+        }
+
+        var normalizedRoots = NormalizeRoots(request.AllowedRoots, out var rootError);
+        if (rootError is not null)
+        {
+            error = rootError;
+            return false;
+        }
+
+        normalized = request with
+        {
+            ClientRequestId = request.ClientRequestId.Trim(),
+            Text = request.Text.Trim(),
+            AllowedRoots = normalizedRoots
+        };
         return true;
     }
 

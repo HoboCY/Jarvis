@@ -876,6 +876,7 @@ function startSignalR(window: BrowserWindow): HubConnection | undefined {
     "approval.required",
     "approval.resolved",
     "conversation.summaryUpdated",
+    "message.assistant.created",
     "realtime.sessionInvalidated",
     "email.connectionUpdated"
   ]) {
@@ -1112,6 +1113,10 @@ if (!app.requestSingleInstanceLock()) {
         },
         requiredString(input.idempotencyKey, "idempotencyKey"));
     });
+    handleDesktopIpc("backend:getVoiceTurn", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend(`/api/v1/conversations/${requiredUuid(input.conversationId, "conversationId")}/turns/voice/${requiredUuid(input.turnId, "turnId")}`, "GET");
+    });
     handleDesktopIpc("backend:sendTextTurn", (_event, value: unknown) => {
       const input = requiredBody(value);
       const conversationId = requiredUuid(input.conversationId, "conversationId");
@@ -1123,19 +1128,22 @@ if (!app.requestSingleInstanceLock()) {
         : Array.isArray(input.allowedRoots) && input.allowedRoots.length <= 20
           ? input.allowedRoots.map(item => requiredString(item, "allowedRoots", 4_000))
           : (() => { throw desktopActionFailure("terminal", "invalid_input"); })();
-      return requestBackend(
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns/text`,
-        "POST",
-        {
-          clientRequestId: requiredString(input.clientRequestId, "clientRequestId"),
-          text: requiredString(input.text, "text", 100_000),
-          preferredDeviceId,
-          allowedRoots,
-          allowWriteFiles: input.allowWriteFiles === true,
-          allowRunCommands: input.allowRunCommands === true,
-          allowNetwork: input.allowNetwork === true
-        },
-        requiredString(input.idempotencyKey, "idempotencyKey"));
+      const turn = {
+        clientRequestId: requiredString(input.clientRequestId, "clientRequestId"),
+        text: requiredString(input.text, "text", 100_000),
+        preferredDeviceId,
+        allowedRoots,
+        allowWriteFiles: input.allowWriteFiles === true,
+        allowRunCommands: input.allowRunCommands === true,
+        allowNetwork: input.allowNetwork === true
+      };
+      const key = requiredString(input.idempotencyKey, "idempotencyKey");
+      const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns`;
+      if (input.realtimeSessionId !== undefined) {
+        const realtimeSessionId = requiredUuid(input.realtimeSessionId, "realtimeSessionId");
+        return requestBackend(path + "/voice", "POST", { realtimeSessionId, turn }, key);
+      }
+      return requestBackend(path + "/text", "POST", turn, key);
     });
     handleDesktopIpc("desktop:selectWorkspaceDirectory", async () => {
       if (isQuitting) {

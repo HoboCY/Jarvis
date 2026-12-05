@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Button, Linking, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { RealtimeSession, type RealtimeClientMessage } from "@openai/agents-realtime";
-import { createRealtimeAgent } from "@jarvis/realtime-agent";
+import { RealtimeSession } from "@openai/agents-realtime";
+import { createVoicePlaybackAgent, voiceInputConfig, type VoiceTurnBackend, type VoiceTurnReceipt } from "@jarvis/realtime-agent";
 import { MobileApiError, MobileApiSession } from "./src/session/MobileApiSession";
 import { KeychainMobileApiBaseUrlStore, KeychainMobileCredentialStore, type MobileApiBaseUrlStore } from "./src/session/keychainCredentialStore";
 import { MobileConversationController } from "./src/conversation/MobileConversationController";
@@ -37,12 +37,13 @@ type MobileServices = {
   configureBaseUrl: (value: string) => void;
   muteVoice: (muted: boolean) => void;
   interruptVoice: () => void;
-  registerVoiceSession: (session: RealtimeSession, realtimeSessionId: string, attempt?: VoiceSessionAttempt) => Promise<void>;
+  registerVoiceSession: (session: RealtimeSession, realtimeSessionId: string, turns: VoiceTurnBackend, attempt?: VoiceSessionAttempt) => Promise<void>;
   stopVoice: () => Promise<void>;
   logout: () => Promise<void>;
 };
 
 type MobileSafeDevice = { deviceId: string; name?: string; status: string; platform?: string };
+type MobileVoiceReply = { conversationId: string; sessionId: string; text: string; receipt: VoiceTurnReceipt };
 
 type MobileEmailAccount = {
   provider: "outlook" | "gmail";
@@ -81,20 +82,21 @@ function createServices(): MobileServices {
   const conversation = new MobileConversationController({
     createConversation: title => session.postJson(`/api/v1/conversations`, { title: title ?? null }, `mobile-conversation-${Date.now()}`),
     getConversation: conversationId => session.getJson(`/api/v1/conversations/${encodeURIComponent(conversationId)}`),
-    addTypedMessage: (conversationId, request, idempotencyKey) => session.postJson(
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/typed`, request, idempotencyKey)
-  }, () => createMobileIdempotencyKey("mobile-message"));
+    sendTextTurn: (conversationId, request, idempotencyKey) => session.postJson(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns/text`, request, idempotencyKey)
+  }, () => createMobileIdempotencyKey("mobile-text-turn"));
   const endpointStore = new KeychainMobileApiBaseUrlStore();
   let voiceBinding: { session: RealtimeSession; bridge: MobileRealtimeConversationBridge } | undefined;
   const registerVoiceSession = async (
     voiceSession: RealtimeSession,
     realtimeSessionId: string,
+    turns: VoiceTurnBackend,
     attempt?: VoiceSessionAttempt
   ): Promise<void> => {
     const bridge = new MobileRealtimeConversationBridge(
-      conversation.conversationId ?? "",
       realtimeSessionId,
       {
+        voiceTurns: turns,
         markConnected: input => session.postJson(
           `/api/v1/realtime/sessions/${encodeURIComponent(input.sessionId)}/connected`,
           { externalSessionId: input.externalSessionId },
@@ -102,20 +104,12 @@ function createServices(): MobileServices {
         markEnded: input => session.postJson(
           `/api/v1/realtime/sessions/${encodeURIComponent(input.sessionId)}/ended`,
           { reason: input.reason, status: input.status },
-          input.idempotencyKey),
-        ingest: input => session.postJson(
-          `/api/v1/conversations/${encodeURIComponent(input.conversationId)}/realtime-events:ingest`,
-          { version: 1, events: input.events },
           input.idempotencyKey)
       });
     attempt?.adopt(() => bridge.close("mobile-startup-cancelled", "failed"));
     try {
       await bridge.connect(voiceSession);
       voiceBinding = { session: voiceSession, bridge };
-      conversation.attachVoiceSession({
-        interrupt: () => voiceSession.interrupt(),
-        sendEvent: event => voiceSession.transport.sendEvent(event as RealtimeClientMessage)
-      });
     } catch (error) {
       await bridge.close("mobile-connect-failed", "failed").catch(() => undefined);
       throw error;
@@ -124,7 +118,6 @@ function createServices(): MobileServices {
   const stopVoice = async (): Promise<void> => {
     const current = voiceBinding;
     voiceBinding = undefined;
-    conversation.attachVoiceSession(undefined);
     await current?.bridge.close();
     await audio.stop();
   };
@@ -216,7 +209,10 @@ export default function App(): React.JSX.Element {
   const [taskCount, setTaskCount] = useState(0);
   const [notificationCount, setNotificationCount] = useState(0);
   const [approvalCount, setApprovalCount] = useState(0);
-  const [voiceActive, setVoiceActive] = useState(false);
+  const preferredVoiceDevice = useRef(preferredDeviceId);
+  preferredVoiceDevice.current = preferredDeviceId;
+  const [voiceSessionId, setVoiceSessionId] = useState<string>();
+  const voiceActive = Boolean(voiceSessionId);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [audioRoute, setAudioRoute] = useState<AudioRoute>(services.audio.outputRoute);
   const [audioPolicy, setAudioPolicy] = useState<"system" | "speaker">(services.audio.requestedOutputPolicy);
@@ -226,6 +222,7 @@ export default function App(): React.JSX.Element {
   const [monitorIntervalMinutes, setMonitorIntervalMinutes] = useState(10);
   const [monitorUseAi, setMonitorUseAi] = useState(true);
   const [monitorSummary, setMonitorSummary] = useState<string>();
+  const [voiceReplies, setVoiceReplies] = useState<MobileVoiceReply[]>([]);
   const [lastAgentReply, setLastAgentReply] = useState<string>();
   const [lastTurnTiming, setLastTurnTiming] = useState<{ sentAtMs: number; repliedAtMs: number }>();
   const [, setFeedRevision] = useState(0);
@@ -379,6 +376,33 @@ export default function App(): React.JSX.Element {
     };
   }, [services]);
 
+  // A new voice connection does not take over work accepted on an earlier connection.
+  useEffect(() => {
+    const pending = voiceReplies.filter(reply => reply.conversationId === conversationId && reply.sessionId !== voiceSessionId
+      && (reply.receipt.status === "accepted" || reply.receipt.status === "delegated"));
+    if (!pending.length) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async (): Promise<void> => {
+      if (AppState.currentState === "active") {
+        const updates = new Map<string, VoiceTurnReceipt>();
+        await Promise.allSettled(pending.map(async reply => {
+          const path = `/api/v1/conversations/${encodeURIComponent(reply.conversationId)}/turns/voice/${reply.receipt.turnId}`;
+          const receipt = await services.session.getJson<VoiceTurnReceipt>(path);
+          if (receipt.status !== reply.receipt.status) updates.set(receipt.turnId, receipt);
+        }));
+        if (cancelled) return;
+        if (updates.size) {
+          setVoiceReplies(rows => rows.map(row => ({ ...row, receipt: updates.get(row.receipt.turnId) ?? row.receipt })));
+          return;
+        }
+      }
+      if (!cancelled) timer = setTimeout(() => void read(), 3000);
+    };
+    void read();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [voiceSessionId, voiceReplies, conversationId, services]);
+
   useEffect(() => services.feed.subscribe(syncFeedState), [services]);
 
   useEffect(() => services.audio.onRouteChanged(setAudioRoute), [services]);
@@ -390,7 +414,7 @@ export default function App(): React.JSX.Element {
         void refreshEmailAccounts();
       } else {
         void services.stopVoice().catch(() => undefined);
-        setVoiceActive(false);
+        setVoiceSessionId(undefined);
         setVoiceMuted(false);
       }
     });
@@ -409,8 +433,11 @@ export default function App(): React.JSX.Element {
       services.configureBaseUrl(normalized);
       setApiBaseUrl(normalized.replace(/\/$/, ""));
       setApiBaseUrlInput(normalized.replace(/\/$/, ""));
-          setMobileDeviceId(undefined);
-      setVoiceActive(false);
+      setMobileDeviceId(undefined);
+      setConversationId(undefined);
+      setVoiceReplies([]);
+      setLastAgentReply(undefined);
+      setVoiceSessionId(undefined);
       setVoiceMuted(false);
       setEndpointReady(true);
       setStatus("Control Plane 地址已保存，请重新配对。");
@@ -528,41 +555,18 @@ export default function App(): React.JSX.Element {
     if (!text) {
       return;
     }
-    let currentConversationId = conversationId;
-    if (!currentConversationId) {
-      const conversation = await services.conversation.open();
-      currentConversationId = conversation.id;
-      setConversationId(currentConversationId);
-    }
-    if (voiceActive) {
-      await services.conversation.sendTyped(text);
-      setDraft("");
-      return;
-    }
-
     const sentAtMs = Date.now();
     setStatus("Jarvis 思考中…");
     try {
-      const turnKey = createMobileIdempotencyKey("mobile-text-turn");
-      const result = await services.session.postJson<{ assistantText?: string }>(
-        `/api/v1/conversations/${encodeURIComponent(currentConversationId)}/turns/text`,
-        {
-          clientRequestId: turnKey,
-          text,
-          preferredDeviceId: preferredDeviceId ?? null,
-          allowedRoots: [],
-          allowWriteFiles: false,
-          allowRunCommands: false,
-          allowNetwork: false
-        },
-        turnKey);
+      if (!conversationId) setConversationId((await services.conversation.open()).id);
+      const result = await services.conversation.sendTyped(text, preferredDeviceId);
       const repliedAtMs = Date.now();
       setDraft("");
       setLastAgentReply(result.assistantText);
       setLastTurnTiming({ sentAtMs, repliedAtMs });
       await services.feed.refresh();
       syncFeedState();
-      setStatus("纯文本 Agent 已回复");
+      setStatus("Agent 已回复");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "发送失败");
     }
@@ -595,6 +599,7 @@ export default function App(): React.JSX.Element {
           realtimeSessionId: string;
           instructions: string;
           clientSecret: string;
+          webRtcUrl: string;
           model: string;
           voice: string;
         }>(
@@ -604,27 +609,47 @@ export default function App(): React.JSX.Element {
         attempt.checkpoint();
 
         const transport = new ReactNativeWebRTCTransport({ boundary: createReactNativeWebRTCBoundary() });
+        transport.mute(true);
         attempt.adopt(() => transport.close());
-        const session = new RealtimeSession(createRealtimeAgent(secret.instructions, secret.voice), {
+        const session = new RealtimeSession(createVoicePlaybackAgent(secret.voice), {
+          config: { audio: { input: voiceInputConfig, output: { voice: secret.voice } } },
           transport,
           model: secret.model,
           historyStoreAudio: false,
           tracingDisabled: true
         });
         attempt.adopt(() => session.close());
-        await session.connect({ apiKey: secret.clientSecret, model: secret.model });
+        if (new URL(secret.webRtcUrl).protocol !== "https:") throw new Error("语音服务需要 HTTPS 地址。");
+        await session.connect({ apiKey: secret.clientSecret, model: secret.model, url: secret.webRtcUrl });
         attempt.checkpoint();
-        await services.registerVoiceSession(session, secret.realtimeSessionId, attempt);
+        const path = `/api/v1/conversations/${encodeURIComponent(currentConversationId)}/turns/voice`;
+        await services.registerVoiceSession(session, secret.realtimeSessionId, {
+          submit: input => services.session.postJson(path, {
+            realtimeSessionId: input.sessionId,
+            turn: { clientRequestId: input.itemId, text: input.text, preferredDeviceId: preferredVoiceDevice.current ?? null }
+          }, input.itemId),
+          get: turnId => services.session.getJson(`${path}/${encodeURIComponent(turnId)}`),
+          changed: (input, receipt) => {
+            setVoiceReplies(rows => {
+              const entry = { conversationId: currentConversationId, sessionId: input.sessionId, text: input.text, receipt };
+              return rows.some(row => row.receipt.turnId === receipt.turnId)
+                ? rows.map(row => row.receipt.turnId === receipt.turnId ? entry : row)
+                : [...rows, entry];
+            });
+          },
+          error: setStatus
+        }, attempt);
         attempt.checkpoint();
+        session.mute(false);
         attempt.commit();
+        setVoiceSessionId(secret.realtimeSessionId);
       });
-      setVoiceActive(true);
       setVoiceMuted(false);
       setStatus("语音已连接");
     } catch (error) {
       await services.voice.stop().catch(() => undefined);
       await services.stopVoice().catch(() => undefined);
-      setVoiceActive(false);
+      setVoiceSessionId(undefined);
       setVoiceMuted(false);
       setStatus(error instanceof Error ? error.message : "语音连接失败");
     }
@@ -633,7 +658,7 @@ export default function App(): React.JSX.Element {
   async function stopVoice(): Promise<void> {
     await services.voice.stop().catch(() => undefined);
     await services.stopVoice().catch(() => undefined);
-    setVoiceActive(false);
+    setVoiceSessionId(undefined);
     setVoiceMuted(false);
     setStatus("语音已停止");
   }
@@ -642,11 +667,13 @@ export default function App(): React.JSX.Element {
     try {
       await services.logout();
       setPairingCode("");
+      setVoiceReplies([]);
+      setLastAgentReply(undefined);
       setConversationId(undefined);
       setMobileDeviceId(undefined);
       setDesktopDevices([]);
       setPreferredDeviceId(undefined);
-      setVoiceActive(false);
+      setVoiceSessionId(undefined);
       setVoiceMuted(false);
       syncFeedState();
       setStatus("已注销并撤销会话，请重新配对。");
@@ -737,6 +764,13 @@ export default function App(): React.JSX.Element {
           <Button title="立即巡检" onPress={() => void runEmailMonitorNow()} disabled={emailBusy} />
         </View>
         <TextInput value={draft} onChangeText={setDraft} placeholder="直接输入任务或消息（如：帮我整理未读邮件）" style={styles.messageInput} multiline />
+        {voiceReplies.filter(reply => reply.conversationId === conversationId).map(voiceReply => (
+          <View key={voiceReply.receipt.turnId}>
+            <Text>{voiceReply.text}</Text>
+            <Text>{voiceReply.receipt.acknowledgement}</Text>
+            <Text>{voiceReply.receipt.assistantText ?? "处理中…"}</Text>
+          </View>
+        ))}
         {lastAgentReply ? (
           <View>
             {lastTurnTiming ? (

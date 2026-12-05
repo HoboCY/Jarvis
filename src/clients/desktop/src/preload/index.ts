@@ -37,7 +37,9 @@ const jarvisApi = {
     realtimeSessionId?: string;
     idempotencyKey: string;
   }): Promise<unknown> => invoke("backend:addTypedMessage", input),
+  getVoiceTurn: (conversationId: string, turnId: string): Promise<unknown> => invoke("backend:getVoiceTurn", { conversationId, turnId }),
   sendTextTurn: (input: {
+    realtimeSessionId?: string;
     conversationId: string;
     clientRequestId: string;
     text: string;

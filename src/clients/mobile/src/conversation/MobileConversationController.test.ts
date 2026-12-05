@@ -1,19 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { MobileConversationController, type MobileConversationBackend, type MobileVoiceSession } from "./MobileConversationController.js";
-
-class FakeVoiceSession implements MobileVoiceSession {
-  public interrupts = 0;
-  public readonly events: unknown[] = [];
-
-  interrupt(): void {
-    this.interrupts++;
-  }
-
-  sendEvent(event: unknown): void {
-    this.events.push(event);
-  }
-}
+import { MobileConversationController, type MobileConversationBackend } from "./MobileConversationController.js";
 
 class FakeConversationBackend implements MobileConversationBackend {
   public readonly persisted: { conversationId: string; request: unknown; idempotencyKey: string }[] = [];
@@ -27,57 +14,38 @@ class FakeConversationBackend implements MobileConversationBackend {
     return { id: conversationId };
   }
 
-  async addTypedMessage(conversationId: string, request: unknown, idempotencyKey: string): Promise<unknown> {
+  async sendTextTurn(conversationId: string, request: unknown, idempotencyKey: string): Promise<{ assistantText: string }> {
     if (this.fail) {
       throw new Error("persist failed");
     }
     this.persisted.push({ conversationId, request, idempotencyKey });
-    return { messageId: "00000000-0000-7000-8000-000000000011" };
+    return { assistantText: "你好。" };
   }
 }
 
-test("MobileConversationController uses one conversation id and persists typed input before interrupting voice", async () => {
+test("MobileConversationController sends typed input to the backend Agent in the open conversation", async () => {
   const backend = new FakeConversationBackend();
-  const voice = new FakeVoiceSession();
   const controller = new MobileConversationController(backend, () => "typed-key-1");
   await controller.open();
-  controller.attachVoiceSession(voice);
-
-  await controller.sendTyped(" hello ");
+  assert.deepEqual(await controller.sendTyped(" hello ", "desktop"), { assistantText: "你好。" });
   assert.equal(controller.conversationId, "00000000-0000-7000-8000-000000000010");
   assert.deepEqual(backend.persisted, [{
     conversationId: controller.conversationId,
     request: {
       clientRequestId: "typed-key-1",
       text: "hello",
-      replyMode: "text",
-      realtimeSessionId: null
+      preferredDeviceId: "desktop"
     },
     idempotencyKey: "typed-key-1"
   }]);
-  assert.equal(voice.interrupts, 1);
-  assert.deepEqual(voice.events, [
-    {
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "hello" }]
-      }
-    },
-    { type: "response.create", response: { output_modalities: ["text"] } }
-  ]);
 });
 
-test("MobileConversationController does not interrupt or send provider events when typed persistence fails", async () => {
+test("MobileConversationController reports a backend failure to the caller", async () => {
   const backend = new FakeConversationBackend();
   backend.fail = true;
-  const voice = new FakeVoiceSession();
   const controller = new MobileConversationController(backend, () => "typed-key-2");
   await controller.open("00000000-0000-7000-8000-000000000012");
-  controller.attachVoiceSession(voice);
 
   await assert.rejects(controller.sendTyped("hello"), /persist failed/);
-  assert.equal(voice.interrupts, 0);
-  assert.deepEqual(voice.events, []);
+  assert.deepEqual(backend.persisted, []);
 });

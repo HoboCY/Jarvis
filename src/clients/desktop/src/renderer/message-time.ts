@@ -79,6 +79,7 @@ export function messageStatusLabel(status: string): string {
     case "completed": return "已完成";
     case "pending": return "发送中";
     case "streaming": return "生成中";
+    case "waitingfortasks": return "后台任务执行中";
     case "interrupted": return "已中断";
     case "failed": return "失败";
     default: return status;
