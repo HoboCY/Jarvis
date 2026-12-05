@@ -263,3 +263,18 @@ export function startupConversationErrorMessage(
       return "会话暂时不可用，请稍后重试。";
   }
 }
+
+export type ReplyStream = { conversationId: string; messageId: string; text: string };
+
+/**
+ * Folds a `message.assistant.delta` payload into the reply being streamed. Fragments are only a preview:
+ * a malformed one is ignored, and the conversation loaded after the turn stays the truth.
+ * Voice turns are skipped because the thinking bubble belongs to a typed turn.
+ */
+export function appendReplyFragment(current: ReplyStream | undefined, payload: unknown): ReplyStream | undefined {
+  const { conversationId, messageId, text, voiceTurn } = (payload ?? {}) as Record<string, unknown>;
+  if (typeof conversationId !== "string" || typeof messageId !== "string" || typeof text !== "string" || voiceTurn === true) {
+    return current;
+  }
+  return { conversationId, messageId, text: current?.messageId === messageId ? current.text + text : text };
+}

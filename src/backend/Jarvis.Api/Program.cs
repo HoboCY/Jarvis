@@ -15,6 +15,7 @@ using Jarvis.Api.Memory;
 using Jarvis.Api.Mobile;
 using Jarvis.Api.Observability;
 using Jarvis.Api.Diagnostics;
+using Jarvis.Application.Conversations;
 using Jarvis.Application.Email;
 using Jarvis.Application.Outbox;
 using Jarvis.Application.Mobile;
@@ -244,6 +245,7 @@ builder.Services.AddJarvisInfrastructure(builder.Configuration);
 builder.Services.AddSingleton<IRuntimeStateObserver>(serviceProvider =>
     serviceProvider.GetRequiredService<DiagnosticsRegistry>());
 builder.Services.AddSingleton<IOutboxPublisher, SignalRNotificationPublisher>();
+builder.Services.AddSingleton<IReplyFragmentPublisher, SignalRReplyFragmentPublisher>();
 builder.Services
     .AddOptions<LocalBearerTokenOptions>()
     .Bind(builder.Configuration.GetSection(LocalBearerTokenOptions.SectionName))
