@@ -14,7 +14,8 @@ namespace Jarvis.Infrastructure.Conversations;
 /// the queue state and <see cref="Message.MetadataJson"/> holds the <see cref="Work"/> needed to run and report it.
 /// A voice turn is the one whose messages belong to a Realtime session.
 /// </summary>
-public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurnWorker worker) : IAgentTurns
+public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurnWorker worker,
+    IReplyFragmentPublisher fragments) : IAgentTurns
 {
     // Replies queued before text and voice shared this lifecycle carry the older prefix.
     private const string LegacyReplyKeyPrefix = "voice-agent:";
@@ -143,7 +144,12 @@ public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurn
         try
         {
             result = await agent.RunAsync(new(userId, reply.ConversationId, reply.ClientRequestId!, work.Request,
-                work.InputId, work.InputSequence, voice), cancellationToken);
+                work.InputId, work.InputSequence, voice), async text =>
+            {
+                // A preview that cannot be delivered must not fail a turn whose tools may already have run.
+                try { await fragments.PublishAsync(userId, reply.ConversationId, reply.Id, voice, text, cancellationToken); }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+            }, cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {

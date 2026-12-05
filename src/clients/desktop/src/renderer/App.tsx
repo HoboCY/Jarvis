@@ -34,10 +34,12 @@ import {
 } from "./message-time.js";
 import { SettingsView, type SettingsTab, type ThemePreference } from "./SettingsView.js";
 import {
+  appendReplyFragment,
   ConversationSelectionOperationCoordinator,
   restoreSelectedConversation,
   startupConversationErrorMessage,
-  type ConversationSelectionSnapshot
+  type ConversationSelectionSnapshot,
+  type ReplyStream
 } from "./conversation-flow.js";
 import {
   canSendRealtimeText,
@@ -809,6 +811,7 @@ export function App() {
   const [textTurnInFlight, setTextTurnInFlight] = useState(false);
   const textTurnInFlightRef = useRef(false);
   const [pendingTurn, setPendingTurn] = useState<{ conversationId: string; userMessageId: string; text: string; sentAtMs: number } | undefined>();
+  const [replyStream, setReplyStream] = useState<ReplyStream | undefined>();
   const [pendingNowMs, setPendingNowMs] = useState(() => Date.now());
   const [workspaceRoot, setWorkspaceRoot] = useState<string | undefined>();
   const [allowWriteFiles, setAllowWriteFiles] = useState(false);
@@ -980,6 +983,11 @@ export function App() {
           && (value as Record<string, unknown>).type === "email.connectionUpdated") {
           setEmailNotice(undefined);
           void refreshEmailAccounts();
+          return;
+        }
+
+        if (value && typeof value === "object" && (value as { type?: string }).type === "message.assistant.delta") {
+          setReplyStream(current => appendReplyFragment(current, (value as { payload?: unknown }).payload));
           return;
         }
 
@@ -2187,6 +2195,7 @@ export function App() {
     }
     setError(undefined);
     setPendingNowMs(sentAtMs);
+    setReplyStream(undefined);
     setPendingTurn({
       conversationId: activeConversation.id,
       userMessageId: crypto.randomUUID(),
@@ -2826,14 +2835,18 @@ export function App() {
                               duration={`已耗时 ${formatElapsedSeconds(pendingTurn.sentAtMs, pendingNowMs)}`}
                               status="处理中…"
                             />
-                            <div className="message-thinking">
-                              <span className="thinking-dots" aria-hidden="true">
-                                <span />
-                                <span />
-                                <span />
-                              </span>
-                              <span>Jarvis 正在分析上下文并调用工具…</span>
-                            </div>
+                            {replyStream?.conversationId === pendingTurn.conversationId && replyStream.text ? (
+                              <MarkdownMessage content={replyStream.text} />
+                            ) : (
+                              <div className="message-thinking">
+                                <span className="thinking-dots" aria-hidden="true">
+                                  <span />
+                                  <span />
+                                  <span />
+                                </span>
+                                <span>Jarvis 正在分析上下文并调用工具…</span>
+                              </div>
+                            )}
                           </li>
                         </>
                       ) : null}

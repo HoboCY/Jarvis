@@ -877,6 +877,7 @@ function startSignalR(window: BrowserWindow): HubConnection | undefined {
     "approval.resolved",
     "conversation.summaryUpdated",
     "message.assistant.created",
+    "message.assistant.delta",
     "realtime.sessionInvalidated",
     "email.connectionUpdated"
   ]) {

@@ -50,8 +50,10 @@ public sealed record TextAgentRuntimeResult(
 /// </summary>
 public interface ITextAgentRuntime
 {
+    /// <param name="onTextDelta">Receives the reply's text as the model produces it, in order.</param>
     Task<TextAgentRuntimeResult> RunTurnAsync(
         TextAgentRuntimeRequest request,
+        Func<string, Task> onTextDelta,
         CancellationToken cancellationToken);
 }
 
@@ -104,7 +106,9 @@ public sealed class TextAgentService(
         - Use `remember_fact` only for durable non-sensitive user preferences or facts the user explicitly asks to remember.
         """;
 
-    public async Task<TextAgentRuntimeResult?> RunAsync(AcceptedAgentTurn turn, CancellationToken cancellationToken)
+    /// <param name="onFragment">Receives the reply as it is written, already free of anything the saved reply drops.</param>
+    public async Task<TextAgentRuntimeResult?> RunAsync(AcceptedAgentTurn turn, Func<string, Task> onFragment,
+        CancellationToken cancellationToken)
     {
         var (userId, conversationId, normalizedKey, normalizedRequest, userMessageId, userMessageSequence, voice) = turn;
         if (TryExtractExplicitTaskGoal(normalizedRequest.Text, out var explicitGoal))
@@ -138,6 +142,7 @@ public sealed class TextAgentService(
                 """;
         }
 
+        var fragments = new ReplyFragments(voice);
         TextAgentRuntimeResult runtimeResult;
         try
         {
@@ -155,6 +160,7 @@ public sealed class TextAgentService(
                     AllowWriteFiles: normalizedRequest.AllowWriteFiles,
                     AllowRunCommands: normalizedRequest.AllowRunCommands,
                     AllowNetwork: normalizedRequest.AllowNetwork),
+                delta => fragments.Next(delta) is { Length: > 0 } shown ? onFragment(shown) : Task.CompletedTask,
                 cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -179,14 +185,7 @@ public sealed class TextAgentService(
         {
             var newline = reply.IndexOf('\n');
             var label = newline < 0 ? reply : reply[..newline].TrimEnd('\r');
-            kind = label switch
-            {
-                "TASK_RESULT" => VoiceReplyKind.TaskResult,
-                "DIALOGUE" => VoiceReplyKind.Dialogue,
-                "NEEDS_INPUT" => VoiceReplyKind.NeedsInput,
-                "INCOMPLETE" => VoiceReplyKind.Incomplete,
-                _ => VoiceReplyKind.Unspecified
-            };
+            kind = ReplyFragments.VoiceLabels.GetValueOrDefault(label);
             if (kind != VoiceReplyKind.Unspecified)
             {
                 if (newline < 0) return runtimeResult with { Succeeded = false, ErrorCode = "agent_empty_response" };

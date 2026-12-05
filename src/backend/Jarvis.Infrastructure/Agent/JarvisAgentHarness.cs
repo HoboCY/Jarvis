@@ -28,9 +28,11 @@ public sealed partial class JarvisAgentHarness(
 
     public async Task<TextAgentRuntimeResult> RunTurnAsync(
         TextAgentRuntimeRequest request,
+        Func<string, Task> onTextDelta,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(onTextDelta);
 
         var turnContext = new JarvisAgentTurnContext(request);
         var tools = new List<AITool>();
@@ -124,7 +126,14 @@ public sealed partial class JarvisAgentHarness(
 
         try
         {
-            var response = await harnessAgent.RunAsync(messages, cancellationToken: timeoutCts.Token);
+            var updates = new List<AgentResponseUpdate>();
+            await foreach (var update in harnessAgent.RunStreamingAsync(messages, cancellationToken: timeoutCts.Token))
+            {
+                updates.Add(update);
+                if (update.Text is { Length: > 0 } delta) await onTextDelta(delta);
+            }
+            // Combined by the framework, so the saved reply is the one a non-streaming run would have returned.
+            var response = updates.ToAgentResponse();
             if (logger.IsEnabled(LogLevel.Information))
             {
                 var turnElapsedMs = Math.Round(Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds, 1);
