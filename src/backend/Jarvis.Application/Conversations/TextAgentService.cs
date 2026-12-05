@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Jarvis.Application.Realtime;
 using Jarvis.Application.Tasks;
 using Jarvis.Contracts;
@@ -12,7 +11,6 @@ public enum TextAgentTurnStatus
     Succeeded,
     Replayed,
     Conflict,
-    Invalid,
     NotFound,
     ProviderFailed
 }
@@ -20,19 +18,6 @@ public enum TextAgentTurnStatus
 public sealed record TextAgentTurnOperation(
     TextAgentTurnStatus Status,
     TextAgentTurnResponse? Value = null,
-    string? Detail = null);
-
-public sealed record TextAgentReplayLookup(
-    bool Found,
-    bool Conflict,
-    TextAgentTurnResponse? Response = null,
-    string? Detail = null);
-
-public sealed record TextAgentAssistantSaveResult(
-    bool Saved,
-    bool NotFound,
-    bool Conflict,
-    TextAgentTurnResponse? Response = null,
     string? Detail = null);
 
 public sealed record TextAgentRuntimeRequest(
@@ -72,13 +57,6 @@ public interface ITextAgentRuntime
 
 public interface ITextAgentStore
 {
-    Task<TextAgentReplayLookup> FindTurnReplayAsync(
-        Guid userId,
-        Guid conversationId,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken);
-
     Task<ContextPackage?> GetContextAsync(
         Guid userId,
         Guid conversationId,
@@ -86,27 +64,19 @@ public interface ITextAgentStore
         string fixedInstructions,
         long beforeSequence,
         CancellationToken cancellationToken);
-
-    Task<TextAgentAssistantSaveResult> SaveAssistantReplyAsync(
-        Guid userId,
-        Guid conversationId,
-        string idempotencyKey,
-        string requestHash,
-        Guid userMessageId,
-        long userMessageSequence,
-        string assistantText,
-        IReadOnlyList<TextAgentActionResult> actions,
-        CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Runs one admitted Agent turn: assembles context, builds the instructions and calls the Agent Harness.
+/// Admission, persistence and delivery belong to <see cref="IAgentTurns"/>.
+/// </summary>
 public sealed class TextAgentService(
-    ConversationService conversationService,
     TaskService taskService,
     ITextAgentStore store,
     ITextAgentRuntime agentRuntime,
     ContextAssembler contextAssembler)
 {
-    private const int MaxIdempotencyKeyLength = 200;
+    public const int MaxIdempotencyKeyLength = 200;
     private const int MaxClientRequestIdLength = 200;
     private const int MaxMessageLength = 100_000;
     private const int MaxAllowedRoots = 20;
@@ -134,100 +104,9 @@ public sealed class TextAgentService(
         - Use `remember_fact` only for durable non-sensitive user preferences or facts the user explicitly asks to remember.
         """;
 
-    public async Task<TextAgentTurnOperation> ExecuteTurnAsync(
-        Guid userId,
-        Guid conversationId,
-        string? idempotencyKey,
-        TextAgentTurnRequest? request,
-        CancellationToken cancellationToken)
+    public async Task<TextAgentRuntimeResult?> RunAsync(AcceptedAgentTurn turn, CancellationToken cancellationToken)
     {
-        if (conversationId == Guid.Empty)
-        {
-            return Invalid("conversationId is required.");
-        }
-
-        if (string.IsNullOrWhiteSpace(idempotencyKey))
-        {
-            return Invalid("The Idempotency-Key header is required.");
-        }
-
-        var normalizedKey = idempotencyKey.Trim();
-        if (normalizedKey.Length > MaxIdempotencyKeyLength)
-        {
-            return Invalid("The Idempotency-Key header is too long.");
-        }
-
-        if (!TryNormalize(request, out var normalizedRequest, out var validationError))
-        {
-            return Invalid(validationError);
-        }
-        var requestHash = RequestHash.Create(normalizedRequest);
-
-        var replay = await store.FindTurnReplayAsync(
-            userId,
-            conversationId,
-            normalizedKey,
-            requestHash,
-            cancellationToken);
-        if (replay.Conflict)
-        {
-            return new TextAgentTurnOperation(
-                TextAgentTurnStatus.Conflict,
-                Detail: replay.Detail ?? "The Idempotency-Key was already used with a different payload.");
-        }
-
-        if (replay.Found && replay.Response is not null)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.Replayed, replay.Response);
-        }
-
-        var userMessageKey = DeriveKey(normalizedKey, "user");
-        var typedResult = await conversationService.AddTypedMessageAsync(
-            userId,
-            conversationId,
-            userMessageKey,
-            new TypedMessageRequest(
-                normalizedRequest.ClientRequestId,
-                normalizedRequest.Text,
-                ReplyMode: "text",
-                RealtimeSessionId: null),
-            cancellationToken);
-        if (typedResult.Status == ConversationOperationStatus.NotFound)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.NotFound);
-        }
-
-        if (typedResult.Status == ConversationOperationStatus.Conflict)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.Conflict, Detail: typedResult.Detail);
-        }
-
-        if (typedResult.Status == ConversationOperationStatus.Invalid || typedResult.Value is null)
-        {
-            return Invalid(typedResult.Detail ?? "The user message could not be persisted.");
-        }
-
-        var userMessageId = typedResult.Value.MessageId;
-        var userMessageSequence = typedResult.Value.Sequence;
-
-        var result = await RunAcceptedTurnAsync(userId, conversationId, normalizedKey, normalizedRequest,
-            userMessageId, userMessageSequence, voice: false, cancellationToken);
-        if (result is null)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.NotFound);
-        }
-        if (!result.Succeeded)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.ProviderFailed, Detail: result.ErrorMessage);
-        }
-        return await PersistTurnResultAsync(userId, conversationId, normalizedKey, requestHash, userMessageId,
-            userMessageSequence, result.AssistantText, result.Actions, cancellationToken);
-    }
-
-    public async Task<TextAgentRuntimeResult?> RunAcceptedTurnAsync(
-        Guid userId, Guid conversationId, string normalizedKey, TextAgentTurnRequest normalizedRequest,
-        Guid userMessageId, long userMessageSequence, bool voice, CancellationToken cancellationToken)
-    {
+        var (userId, conversationId, normalizedKey, normalizedRequest, userMessageId, userMessageSequence, voice) = turn;
         if (TryExtractExplicitTaskGoal(normalizedRequest.Text, out var explicitGoal))
         {
             return await ExecuteExplicitTaskTurnAsync(userId, conversationId, normalizedKey, normalizedRequest,
@@ -375,42 +254,6 @@ public sealed class TextAgentService(
         return new(true, assistantText, actions);
     }
 
-    private async Task<TextAgentTurnOperation> PersistTurnResultAsync(
-        Guid userId,
-        Guid conversationId,
-        string normalizedKey,
-        string requestHash,
-        Guid userMessageId,
-        long userMessageSequence,
-        string assistantText,
-        IReadOnlyList<TextAgentActionResult> actions,
-        CancellationToken cancellationToken)
-    {
-        var saved = await store.SaveAssistantReplyAsync(
-            userId,
-            conversationId,
-            normalizedKey,
-            requestHash,
-            userMessageId,
-            userMessageSequence,
-            assistantText,
-            actions,
-            cancellationToken);
-        if (saved.NotFound)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.NotFound);
-        }
-
-        if (saved.Conflict)
-        {
-            return new TextAgentTurnOperation(TextAgentTurnStatus.Conflict, Detail: saved.Detail);
-        }
-
-        return new TextAgentTurnOperation(
-            saved.Saved ? TextAgentTurnStatus.Succeeded : TextAgentTurnStatus.Replayed,
-            saved.Response);
-    }
-
     private static string BuildSystemInstructions(ContextPackage context, TextAgentTurnRequest request)
     {
         var workspaceSection = request.AllowedRoots is not { Count: > 0 }
@@ -553,19 +396,5 @@ public sealed class TextAgentService(
 
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(candidate)));
         return $"{suffix}:{hash}";
-    }
-
-    private static TextAgentTurnOperation Invalid(string detail) =>
-        new(TextAgentTurnStatus.Invalid, Detail: detail);
-
-    private static class RequestHash
-    {
-        private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
-
-        public static string Create<T>(T value)
-        {
-            var json = JsonSerializer.Serialize(value, Options);
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
-        }
     }
 }

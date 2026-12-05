@@ -35,6 +35,9 @@ public enum MessageStatus
 
 public sealed class Message
 {
+    /// <summary>Marks the assistant message that carries an Agent turn's reply and its queue state.</summary>
+    public const string AgentReplyKeyPrefix = "agent-turn:";
+
     private Message()
     {
     }
@@ -103,7 +106,8 @@ public sealed class Message
         string clientRequestId,
         long sequence,
         long nowMs,
-        Guid? realtimeSessionId = null)
+        Guid? realtimeSessionId = null,
+        string? externalItemId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(clientRequestId);
@@ -115,7 +119,7 @@ public sealed class Message
             MessageInputModality.TypedText,
             null,
             text.Trim(),
-            null,
+            externalItemId,
             clientRequestId.Trim(),
             sequence,
             nowMs)
@@ -147,10 +151,10 @@ public sealed class Message
             nowMs);
     }
 
-    public static Message QueueVoiceReply(Message input, string acknowledgement, string workJson, long nowMs)
+    public static Message QueueAgentReply(Message input, string acknowledgement, string workJson, long nowMs)
     {
         var reply = CreateAssistantTextMessage(Guid.CreateVersion7(), input.ConversationId, acknowledgement,
-            input.Sequence + 1, nowMs, $"voice-agent:{input.Id:D}");
+            input.Sequence + 1, nowMs, $"{AgentReplyKeyPrefix}{input.Id:D}");
         reply.RealtimeSessionId = input.RealtimeSessionId;
         reply.Status = MessageStatus.Pending;
         reply.CompletedAtMs = null;
@@ -158,11 +162,11 @@ public sealed class Message
         return reply;
     }
 
-    public void UpdateVoiceReply(MessageStatus status, string text, string metadataJson, long nowMs)
+    public void UpdateAgentReply(MessageStatus status, string text, string metadataJson, long nowMs)
     {
         if (Status is not (MessageStatus.Streaming or MessageStatus.WaitingForTasks)
             || status is not (MessageStatus.Completed or MessageStatus.Failed or MessageStatus.WaitingForTasks))
-            throw new InvalidOperationException("Invalid voice turn transition.");
+            throw new InvalidOperationException("Invalid Agent turn transition.");
         Status = status;
         Text = text;
         MetadataJson = metadataJson;

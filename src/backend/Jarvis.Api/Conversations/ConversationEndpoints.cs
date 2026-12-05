@@ -200,7 +200,7 @@ public static class ConversationEndpoints
     private static async Task<IResult> ExecuteTextAgentTurnAsync(
         Guid conversationId,
         HttpContext httpContext,
-        TextAgentService service,
+        IAgentTurns turns,
         TextAgentTurnRequest request,
         CancellationToken cancellationToken)
     {
@@ -209,16 +209,22 @@ public static class ConversationEndpoints
             return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
         }
 
-        var result = await service.ExecuteTurnAsync(
-            userId,
-            conversationId,
-            httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault(),
-            request,
-            cancellationToken);
+        var idempotencyKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
+        if (string.IsNullOrEmpty(idempotencyKey) || idempotencyKey.Length > TextAgentService.MaxIdempotencyKeyLength)
+        {
+            return Problem(StatusCodes.Status400BadRequest, "Invalid request",
+                "The Idempotency-Key header is required and must be at most 200 characters.");
+        }
+
+        if (!TextAgentService.TryNormalize(request, out var turn, out var error))
+        {
+            return Problem(StatusCodes.Status400BadRequest, "Invalid request", error);
+        }
+
+        var result = await turns.ExecuteTextAsync(userId, conversationId, idempotencyKey, turn, cancellationToken);
         return result.Status switch
         {
             TextAgentTurnStatus.Succeeded or TextAgentTurnStatus.Replayed => TypedResults.Ok(result.Value),
-            TextAgentTurnStatus.Invalid => Problem(StatusCodes.Status400BadRequest, "Invalid request", result.Detail),
             TextAgentTurnStatus.NotFound => Problem(StatusCodes.Status404NotFound, "Conversation not found", "The conversation does not exist or is not owned by this user."),
             TextAgentTurnStatus.Conflict => Problem(StatusCodes.Status409Conflict, "Idempotency conflict", result.Detail),
             TextAgentTurnStatus.ProviderFailed => Problem(StatusCodes.Status502BadGateway, "Agent provider error", result.Detail),
@@ -227,12 +233,12 @@ public static class ConversationEndpoints
     }
 
     private static async Task<IResult> AcceptVoiceTurnAsync(Guid conversationId, HttpContext context,
-        IVoiceAgentTurns turns, VoiceAgentTurnRequest request, CancellationToken cancellationToken)
+        IAgentTurns turns, VoiceAgentTurnRequest request, CancellationToken cancellationToken)
     {
         if (!TryGetUserId(context, out var userId)) return TypedResults.Unauthorized();
         if (!TextAgentService.TryNormalize(request.Turn, out var turn, out var error))
             return Problem(400, "Invalid voice turn", error);
-        var result = await turns.AcceptAsync(userId, conversationId, request.RealtimeSessionId, turn, cancellationToken);
+        var result = await turns.AcceptVoiceAsync(userId, conversationId, request.RealtimeSessionId, turn, cancellationToken);
         return result.Status switch
         {
             TextAgentTurnStatus.NotFound => TypedResults.NotFound(),
@@ -242,7 +248,7 @@ public static class ConversationEndpoints
     }
 
     private static async Task<IResult> GetVoiceTurnAsync(Guid conversationId, Guid turnId, HttpContext context,
-        IVoiceAgentTurns turns, CancellationToken cancellationToken)
+        IAgentTurns turns, CancellationToken cancellationToken)
     {
         if (!TryGetUserId(context, out var userId)) return TypedResults.Unauthorized();
         var result = await turns.GetAsync(userId, conversationId, turnId, cancellationToken);

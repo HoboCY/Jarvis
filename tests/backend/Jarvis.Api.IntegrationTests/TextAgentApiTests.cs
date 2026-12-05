@@ -606,6 +606,102 @@ public sealed class TextAgentApiTests
         Assert.Equal(["outlook-msg-1"], outlookProvider.MarkedReadIds.ToArray());
     }
 
+    [Fact]
+    public async Task FailedTextTurnLeavesAFailedReplyAndIsNeverRerun()
+    {
+        var chat = new ThrowingChatClient();
+        using var factory = new TestApplicationFactory(null, true, null, textAgentChatClientFactory: new StaticChatClientFactory(chat));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "文字失败");
+
+        using var first = await PostTextTurnAsync(client, conversation.Id, "failing-key", new("failing-1", "帮我查邮件"));
+        Assert.Equal(HttpStatusCode.BadGateway, first.StatusCode);
+        var callsAfterFirst = chat.CallCount;
+        Assert.True(callsAfterFirst > 0);
+
+        using var retry = await PostTextTurnAsync(client, conversation.Id, "failing-key", new("failing-1", "帮我查邮件"));
+        Assert.Equal(HttpStatusCode.BadGateway, retry.StatusCode);
+        Assert.Equal(callsAfterFirst, chat.CallCount);
+
+        var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
+        Assert.Collection(saved.Messages,
+            user => Assert.Equal("帮我查邮件", user.Text),
+            reply => Assert.Equal(MessageStatusValue.Failed, reply.Status));
+    }
+
+    [Fact]
+    public async Task DelegatedTextTurnWritesTheTaskResultBackIntoTheConversation()
+    {
+        var chat = new ScriptedToolChatClient([new ChatResponse(new ChatMessage(ChatRole.Assistant, "好的。"))]);
+        using var factory = new TestApplicationFactory(null, true, null, textAgentChatClientFactory: new StaticChatClientFactory(chat));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "文字委派");
+
+        using var delegated = await PostTextTurnAsync(client, conversation.Id, "delegate-key", new("delegate-1", "/task 汇总本周任务"));
+        var turn = (await delegated.Content.ReadFromJsonAsync<TextAgentTurnResponse>())!;
+        Assert.Contains("已为你创建后台任务", turn.AssistantText, StringComparison.Ordinal);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<JarvisDbContext>();
+            var task = await db.Tasks.SingleAsync(t => t.ConversationId == conversation.Id);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            task.Assign("test-worker", now + 60_000, now);
+            task.Start(now);
+            task.MarkSucceeded("本周已完成三项任务。", now);
+            await db.SaveChangesAsync();
+        }
+
+        // The next turn wakes the worker, which settles finished delegations before it runs anything new.
+        using var next = await PostTextTurnAsync(client, conversation.Id, "next-key", new("next-1", "谢谢"));
+        next.EnsureSuccessStatusCode();
+
+        using var replay = await PostTextTurnAsync(client, conversation.Id, "delegate-key", new("delegate-1", "/task 汇总本周任务"));
+        var settled = (await replay.Content.ReadFromJsonAsync<TextAgentTurnResponse>())!;
+        Assert.Equal(turn.AssistantMessageId, settled.AssistantMessageId);
+        Assert.Equal("本周已完成三项任务。", settled.AssistantText);
+        var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
+        Assert.Equal(MessageStatusValue.Completed, saved.Messages[1].Status);
+        Assert.Equal("本周已完成三项任务。", saved.Messages[1].Text);
+    }
+
+    private static async Task<HttpResponseMessage> PostTextTurnAsync(
+        HttpClient client, Guid conversationId, string idempotencyKey, TextAgentTurnRequest turn)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/conversations/{conversationId}/turns/text")
+        {
+            Content = JsonContent.Create(turn)
+        };
+        request.Headers.Add("Idempotency-Key", idempotencyKey);
+        return await client.SendAsync(request);
+    }
+
+    private sealed class ThrowingChatClient : IChatClient
+    {
+        private int calls;
+
+        public int CallCount => calls;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref calls);
+            throw new InvalidOperationException("The model provider is unavailable.");
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
     private static HttpClient CreateAuthorizedClient(TestApplicationFactory factory)
     {
         var client = factory.CreateClient();
