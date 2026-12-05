@@ -184,16 +184,26 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing && _deleteDatabaseOnDispose)
+        if (disposing)
         {
-            DeleteDatabaseFiles();
+            ReleaseDatabase(DatabasePath);
+            if (_deleteDatabaseOnDispose)
+            {
+                DeleteDatabaseFiles();
+            }
         }
+    }
+
+    // Windows keeps pooled connections' file handles open, so the database cannot be deleted until its pool is cleared.
+    // Only this database's pool: clearing every pool disposes connections of tests running in parallel.
+    internal static void ReleaseDatabase(string databasePath)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={databasePath}");
+        Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
     }
 
     private void DeleteDatabaseFiles()
     {
-        // Windows keeps pooled connections' file handles open, which makes the delete below fail.
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         foreach (var path in new[] { DatabasePath, $"{DatabasePath}-wal", $"{DatabasePath}-shm" })
         {
             if (File.Exists(path))

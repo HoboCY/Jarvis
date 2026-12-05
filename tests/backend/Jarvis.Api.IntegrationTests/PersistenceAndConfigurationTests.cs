@@ -313,6 +313,7 @@ public sealed class PersistenceAndConfigurationTests
             base.Dispose(disposing);
             if (disposing)
             {
+                TestApplicationFactory.ReleaseDatabase(_databasePath);
                 foreach (var path in new[] { _databasePath, $"{_databasePath}-wal", $"{_databasePath}-shm" })
                 {
                     if (File.Exists(path))
