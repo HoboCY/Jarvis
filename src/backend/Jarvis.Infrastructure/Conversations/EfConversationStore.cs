@@ -520,7 +520,8 @@ public sealed class EfConversationStore(
             message.ClientRequestId,
             message.Sequence,
             message.StartedAtMs,
-            message.CompletedAtMs);
+            message.CompletedAtMs,
+            VoiceAgentTurns.GetAcknowledgement(message));
     }
 
     private static TResult ReplayOrConflict<TResult, TResponse>(
@@ -587,6 +588,7 @@ public sealed class EfConversationStore(
         DomainMessageStatus.Completed => MessageStatusValue.Completed,
         DomainMessageStatus.Interrupted => MessageStatusValue.Interrupted,
         DomainMessageStatus.Failed => MessageStatusValue.Failed,
+        DomainMessageStatus.WaitingForTasks => MessageStatusValue.WaitingForTasks,
         _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
     };
 

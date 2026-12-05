@@ -5,6 +5,10 @@ using System.Runtime.CompilerServices;
 using Jarvis.Application.Email;
 using Jarvis.Contracts;
 using Jarvis.Infrastructure.Agent;
+using Jarvis.Domain.Conversations;
+using Jarvis.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -14,6 +18,192 @@ public sealed class TextAgentApiTests
 {
     private static readonly string[] GmailPromoIds = ["gmail-promo-1"];
     private static readonly string[] ToggleMarkIds = ["outlook-msg-1"];
+
+    [Fact]
+    public async Task VoiceAcceptsBeforeEmailFinishesAndConcurrentReplaysExecuteOnlyOnce()
+    {
+        const string final = "没有新的未读邮件。";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gmail = new FakeEmailProvider(EmailProviderKind.Gmail, "test@example.com", [], release.Task);
+        var chat = new ScriptedToolChatClient([
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, [
+                new FunctionCallContent("mail-1", "list_emails", new Dictionary<string, object?>())])),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, final))
+        ]);
+        using var factory = new TestApplicationFactory(null, true, null,
+            textAgentChatClientFactory: new StaticChatClientFactory(chat), emailProviders: [gmail]);
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "语音查邮件");
+        var sessionId = await CreateVoiceSessionAsync(factory, conversation.Id);
+        var path = $"/api/v1/conversations/{conversation.Id}/turns/voice";
+        var request = new VoiceAgentTurnRequest(sessionId, new("audio-item", "帮我看下有没有新邮件"));
+        try
+        {
+            using var foreign = await client.PostAsJsonAsync(path, request with { RealtimeSessionId = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+            var attempts = await Task.WhenAll(client.PostAsJsonAsync(path, request), client.PostAsJsonAsync(path, request));
+            using var first = attempts[0];
+            using var second = attempts[1];
+            Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+            Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+            var accepted = (await first.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>())!;
+            var duplicate = await second.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>();
+            Assert.Equal(accepted, duplicate);
+            Assert.Equal("accepted", accepted.Status);
+            Assert.NotEmpty(accepted.Acknowledgement);
+            Assert.Null(accepted.AssistantText);
+            Assert.Null(accepted.SpokenText);
+
+            await gmail.ListEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var pending = await client.GetFromJsonAsync<VoiceAgentTurnResponse>(first.Headers.Location);
+            Assert.Equal(accepted, pending);
+            using var conflicting = await client.PostAsJsonAsync(path, request with { Turn = request.Turn with { Text = "另一条指令" } });
+            Assert.Equal(HttpStatusCode.Conflict, conflicting.StatusCode);
+            release.TrySetResult();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            VoiceAgentTurnResponse? result;
+            do
+            {
+                await Task.Delay(20, timeout.Token);
+                result = await client.GetFromJsonAsync<VoiceAgentTurnResponse>(first.Headers.Location, timeout.Token);
+            } while (result!.Status == "accepted");
+            Assert.Equal("completed", result.Status);
+            Assert.Equal(final, result.AssistantText);
+            Assert.Equal("任务已完成，结果已发到当前对话。", result.SpokenText);
+            using var replay = await client.PostAsJsonAsync(path, request);
+            Assert.Equal(result, await replay.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>());
+            Assert.Equal(1, gmail.ListCalls);
+            var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
+            Assert.Collection(saved.Messages,
+                user => { Assert.Equal(MessageInputModalityValue.Voice, user.InputModality); Assert.Equal(request.Turn.Text, user.Text); },
+                reply => { Assert.Equal(final, reply.Text); Assert.Equal(MessageStatusValue.Completed, reply.Status); });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task TypedFollowUpSeesThePersistedVoiceQuestionAndAnswer()
+    {
+        const string question = "帮我看看新邮件";
+        const string answer = "有一封关于周五交付的邮件。";
+        const string followUp = "刚才那封邮件说了什么？";
+        var history = new List<ChatMessage>();
+        var chat = new InspectingToolChatClient([
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "TASK_RESULT\n" + answer)),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "关于周五交付。"))
+        ], messages =>
+        {
+            if (messages.LastOrDefault()?.Text == followUp) history.AddRange(messages);
+        });
+        using var factory = new TestApplicationFactory(null, true, null, textAgentChatClientFactory: new StaticChatClientFactory(chat));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "语音后用键盘追问");
+        var session = await CreateVoiceSessionAsync(factory, conversation.Id);
+        var path = $"/api/v1/conversations/{conversation.Id}/turns";
+        using var accepted = await client.PostAsJsonAsync($"{path}/voice", new VoiceAgentTurnRequest(session, new("voice", question)));
+        var completed = await WaitForVoiceStatusAsync(client, accepted.Headers.Location!, "completed");
+
+        using var next = new HttpRequestMessage(HttpMethod.Post, $"{path}/text")
+        {
+            Content = JsonContent.Create(new TextAgentTurnRequest("keyboard", followUp))
+        };
+        next.Headers.Add("Idempotency-Key", "follow-up");
+        using var response = await client.SendAsync(next);
+        response.EnsureSuccessStatusCode();
+        Assert.Collection(history.Where(m => m.Role == ChatRole.User || m.Role == ChatRole.Assistant),
+            previous => Assert.Equal(question, previous.Text),
+            reply => Assert.Equal(answer, reply.Text),
+            current => Assert.Equal(followUp, current.Text));
+        Assert.DoesNotContain(history, m => m.Text == completed.Acknowledgement);
+        Assert.DoesNotContain(history, m => m.Text == completed.SpokenText);
+    }
+
+    [Theory]
+    [InlineData("TASK_RESULT", "请帮我拟一段邀请函", "诚邀各位同事周五参会。", "completed", "任务已完成，结果已发到当前对话。")]
+    [InlineData("DIALOGUE", "你好", "你好，有什么可以帮你的？", "completed", "你好，有什么可以帮你的？")]
+    [InlineData("NEEDS_INPUT", "帮我处理那份文件", "你指的是哪份文件？", "completed", "你指的是哪份文件？")]
+    [InlineData("INCOMPLETE", "打开我的文件", "暂时无法打开该文件。", "failed", "任务未能完成，详情已发到当前对话。")]
+    public async Task VoiceSeparatesWrittenDeliverablesFromConversation(string kind, string input, string answer, string status, string speech)
+    {
+        var chat = new ScriptedToolChatClient([new ChatResponse(new ChatMessage(ChatRole.Assistant, kind + "\n" + answer))]);
+        using var factory = new TestApplicationFactory(null, true, null, textAgentChatClientFactory: new StaticChatClientFactory(chat));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "语音答复");
+        var session = await CreateVoiceSessionAsync(factory, conversation.Id);
+        using var accepted = await client.PostAsJsonAsync($"/api/v1/conversations/{conversation.Id}/turns/voice",
+            new VoiceAgentTurnRequest(session, new("voice", input)));
+        var receipt = await WaitForVoiceStatusAsync(client, accepted.Headers.Location!, status);
+        Assert.Equal(answer, receipt.AssistantText);
+        Assert.Equal(speech, receipt.SpokenText);
+    }
+
+    [Theory]
+    [InlineData("succeeded", "completed", "本周已完成三项任务。", "任务已完成，结果已发到当前对话。")]
+    [InlineData("failed", "failed", "后台任务执行失败。文件无法打开。", "任务未能完成，详情已发到当前对话。")]
+    [InlineData("cancelled", "failed", "后台任务已取消。", "任务已取消，详情已发到当前对话。")]
+    public async Task DelegatedVoiceTurnReportsActualTerminalTaskResult(string outcome, string status, string detail, string speech)
+    {
+        using var factory = new TestApplicationFactory(null, true, null,
+            textAgentChatClientFactory: new StaticChatClientFactory(new ScriptedToolChatClient([])));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "语音委派");
+        var sessionId = await CreateVoiceSessionAsync(factory, conversation.Id);
+        var request = new VoiceAgentTurnRequest(sessionId, new("voice-task", "/task 汇总本周任务"));
+        using var accepted = await client.PostAsJsonAsync($"/api/v1/conversations/{conversation.Id}/turns/voice", request);
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        var location = accepted.Headers.Location!;
+        var delegated = await WaitForVoiceStatusAsync(client, location, "delegated");
+        Assert.Contains("已为你创建后台任务", delegated.AssistantText, StringComparison.Ordinal);
+        Assert.Null(delegated.SpokenText);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<JarvisDbContext>();
+            var task = await db.Tasks.SingleAsync(t => t.ConversationId == conversation.Id);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            task.Assign("test-worker", now + 60_000, now);
+            task.Start(now);
+            switch (outcome)
+            {
+                case "succeeded": task.MarkSucceeded("本周已完成三项任务。", now); break;
+                case "failed": task.MarkFailed("file_unavailable", "文件无法打开。", now); break;
+                case "cancelled": task.RequestCancellation(now); task.ConfirmCancellation(now); break;
+            }
+            await db.SaveChangesAsync();
+        }
+        var completed = await WaitForVoiceStatusAsync(client, location, status);
+        Assert.Equal(detail, completed.AssistantText);
+        Assert.Equal(speech, completed.SpokenText);
+        var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
+        Assert.Equal(completed.AssistantText, saved.Messages[^1].Text);
+        Assert.Equal(completed.Acknowledgement, saved.Messages[^1].VoiceAcknowledgement);
+    }
+
+    private static async Task<VoiceAgentTurnResponse> WaitForVoiceStatusAsync(HttpClient client, Uri location, string status)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            var result = (await client.GetFromJsonAsync<VoiceAgentTurnResponse>(location, timeout.Token))!;
+            if (result.Status == status) return result;
+            await Task.Delay(50, timeout.Token);
+        }
+    }
+
+    private static async Task<Guid> CreateVoiceSessionAsync(TestApplicationFactory factory, Guid conversationId)
+    {
+        var sessionId = Guid.CreateVersion7();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<JarvisDbContext>();
+        var device = await db.Devices.FirstAsync();
+        var session = RealtimeSession.Create(sessionId, conversationId, device.Id, "test", "test", 0, 1);
+        session.MarkConnected("voice-" + sessionId, 1);
+        db.RealtimeSessions.Add(session);
+        await db.SaveChangesAsync();
+        return sessionId;
+    }
 
     [Fact]
     public async Task TextAgentTurnExecutesEmailTriageToolsThroughMafHarnessWithoutRealtimeSession()
@@ -480,19 +670,27 @@ public sealed class TextAgentApiTests
     private sealed class FakeEmailProvider(
         EmailProviderKind provider,
         string address,
-        IReadOnlyList<EmailMessageSummary> messages) : IEmailProviderClient
+        IReadOnlyList<EmailMessageSummary> messages, Task? waitForList = null) : IEmailProviderClient
     {
         public List<string> MarkedReadIds { get; } = [];
+        public TaskCompletionSource ListEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int ListCalls { get; private set; }
 
         public EmailProviderKind Provider => provider;
 
         public Task<EmailAccountStatus> GetStatusAsync(Guid userId, CancellationToken cancellationToken) =>
             Task.FromResult(new EmailAccountStatus(provider, $"{provider}-test", Configured: true, DisplayAddress: address));
 
-        public Task<IReadOnlyList<EmailMessageSummary>> ListMessagesAsync(
+        public async Task<IReadOnlyList<EmailMessageSummary>> ListMessagesAsync(
             Guid userId,
             EmailSearchQuery query,
-            CancellationToken cancellationToken) => Task.FromResult(messages);
+            CancellationToken cancellationToken)
+        {
+            ListCalls++;
+            ListEntered.TrySetResult();
+            if (waitForList is not null) await waitForList.WaitAsync(cancellationToken);
+            return messages;
+        }
 
         public Task<EmailMessageDetail?> GetMessageAsync(Guid userId, string messageId, CancellationToken cancellationToken) =>
             Task.FromResult<EmailMessageDetail?>(null);

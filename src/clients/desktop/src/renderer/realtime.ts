@@ -4,6 +4,10 @@ import {
   REALTIME_ROTATION_AFTER_MS,
   SessionRotationStateMachine,
   createRealtimeAgent,
+  createVoicePlaybackAgent,
+  voiceInputConfig,
+  VoiceAgentSession,
+  type VoiceTurnBackend,
   mapRealtimeConnectionError,
   sendTypedMessage,
   type RealtimeTaskBackend,
@@ -17,6 +21,7 @@ import type { WakeWordDetector } from "./wake-word.js";
 import { classifyDelegateResponse, projectPhase9bRealtimeConnection, type DelegateObservation } from "./phase9b-realtime-observation.js";
 
 export interface DesktopRealtimeBackend {
+  voiceTurns?: VoiceTurnBackend;
   markConnected: (input: {
     sessionId: string;
     externalSessionId: string;
@@ -214,6 +219,7 @@ const actualSessionIdTimeoutMs = 500;
 
 export class DesktopRealtimeController {
   private session: RealtimeSession | undefined;
+  private voiceTurns?: VoiceAgentSession;
   private sessionId: string | undefined;
   private externalSessionId: string | undefined;
   private readonly rotation: SessionRotationStateMachine;
@@ -437,20 +443,17 @@ export class DesktopRealtimeController {
           rememberFact: this.backend.rememberFact
         }
       : undefined;
-    const session = this.createSession(createRealtimeAgent(input.instructions, input.voice, {
-      backend: taskBackend,
-      sessionScope: input.realtimeSessionId
-    }), {
+    const agent = this.backend.voiceTurns && !this.onDelegateObservation
+      ? createVoicePlaybackAgent(input.voice)
+      : createRealtimeAgent(input.instructions, input.voice, { backend: taskBackend, sessionScope: input.realtimeSessionId });
+    const session = this.createSession(agent, {
       transport: mediaStream ? this.createTransport(mediaStream) : "webrtc",
       model: input.model,
       historyStoreAudio: false,
       tracingDisabled: true,
       config: {
         audio: {
-          input: {
-            transcription: { model: "gpt-4o-mini-transcribe" },
-            turnDetection: { type: "server_vad", createResponse: true, interruptResponse: true }
-          },
+          input: voiceInputConfig,
           output: { voice: input.voice }
         }
       }
@@ -741,6 +744,7 @@ export class DesktopRealtimeController {
 
   private async performDisconnect(reason: string): Promise<boolean> {
     this.lifecycleGeneration++;
+    this.voiceTurns = undefined;
     this.stopRotationTimer();
     this.failClosedAudio(this.session);
     if (!await this.flushPendingPersistence()) {
@@ -819,6 +823,11 @@ export class DesktopRealtimeController {
 
   private bindTransport(session: RealtimeSession, generation: number, boundSessionId: string): void {
     const isCurrent = (): boolean => this.isCurrent(session, generation, boundSessionId);
+    // Keep delegated work bound to this conversation during an automatic WebRTC rotation.
+    const turns: VoiceAgentSession | undefined = this.backend.voiceTurns && (this.voiceTurns ??= new VoiceAgentSession(boundSessionId,
+      this.backend.voiceTurns, event => this.session!.transport.sendEvent(event),
+      () => !!this.session && this.voiceTurns === turns && !this.lifecycleFrozen));
+    const playbackOnly = (): boolean => !!turns && (!this.onDelegateObservation || turns.busy);
     const observeDelegate = this.onDelegateObservation;
     if (observeDelegate) {
       // The acknowledgment can arrive during connect. Keep it local to its transport until a response completes.
@@ -855,6 +864,7 @@ export class DesktopRealtimeController {
       if (isCurrent() && status === "disconnected" && this.statusValue === "connected") {
         this.failClosedAudio(session);
         const droppedSessionId = boundSessionId;
+        this.voiceTurns = undefined;
         this.session = undefined;
         this.sessionId = undefined;
         this.externalSessionId = undefined;
@@ -872,6 +882,7 @@ export class DesktopRealtimeController {
       if (isCurrent() && this.statusValue === "connected") {
         this.failClosedAudio(session);
         const droppedSessionId = boundSessionId;
+        this.voiceTurns = undefined;
         this.session = undefined;
         this.sessionId = undefined;
         this.externalSessionId = undefined;
@@ -891,6 +902,9 @@ export class DesktopRealtimeController {
         return;
       }
 
+      if (turns) {
+        turns.onPlaybackEvent(event);
+      }
       if (event.type === "input_audio_buffer.speech_started") {
         this.rotation.setUserSpeaking(true, this.now());
       }
@@ -900,6 +914,12 @@ export class DesktopRealtimeController {
       }
 
       if (event.type === "conversation.item.input_audio_transcription.completed") {
+        if (turns) {
+          this.rotation.setUserSpeaking(false, this.now());
+          if (this.wakeStateValue === "awake") this.setMicrophoneMuted(true);
+          turns.onTranscript(event.item_id, event.transcript, boundSessionId);
+          return;
+        }
         this.queuePersist({
           version: 1,
           eventId: crypto.randomUUID(),
@@ -914,7 +934,7 @@ export class DesktopRealtimeController {
       }
     });
     session.transport.on("audio_transcript_delta", event => {
-      if (!isCurrent()) {
+      if (playbackOnly() || !isCurrent()) {
         return;
       }
       const responseId = responseIdFromDelta(event);
@@ -948,7 +968,7 @@ export class DesktopRealtimeController {
       this.rotation.setAssistantSpeaking(false, this.now());
     });
     session.transport.on("output_text_delta", event => {
-      if (!isCurrent()) {
+      if (playbackOnly() || !isCurrent()) {
         return;
       }
       const responseId = responseIdFromDelta(event);
@@ -970,7 +990,7 @@ export class DesktopRealtimeController {
       this.rotation.setAssistantSpeaking(true, this.now());
     });
     session.transport.on("turn_done", event => {
-      if (!isCurrent()) {
+      if (playbackOnly() || !isCurrent()) {
         return;
       }
       if (this.pendingWakeAcknowledgementGeneration !== undefined) {
@@ -1006,13 +1026,13 @@ export class DesktopRealtimeController {
       }
     });
     session.transport.on("audio_interrupted", () => {
-      if (isCurrent()) {
+      if (!playbackOnly() && isCurrent()) {
         this.failClosedAudio(session);
         this.rotation.setAssistantSpeaking(false, this.now());
       }
     });
     session.on("audio_interrupted", () => {
-      if (!isCurrent()) {
+      if (playbackOnly() || !isCurrent()) {
         return;
       }
 
@@ -1343,12 +1363,18 @@ export class DesktopRealtimeController {
       return;
     }
 
-    if (this.rotation.tick(this.now()) !== "rotation-ready" || !this.rotation.canRotate()) {
+    if (this.voiceTurns?.busy || this.rotation.tick(this.now()) !== "rotation-ready" || !this.rotation.canRotate()) {
       return;
     }
 
     if (this.rotationProvider) {
-      await this.rotate(lifecycleGeneration);
+      const turns = this.voiceTurns;
+      turns?.setPlaybackPaused(true);
+      try {
+        await this.rotate(lifecycleGeneration);
+      } finally {
+        turns?.setPlaybackPaused(false);
+      }
     } else {
       this.onStatus(this.statusValue, "Realtime session is ready for idle rotation.");
     }

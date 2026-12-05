@@ -468,3 +468,136 @@ test("does not collide when long idempotency inputs share the same prefix", () =
   assert.ok(first.length <= 200);
   assert.ok(second.length <= 200);
 });
+
+test("voice displays the email result and only plays the receipt and delivery notice, once each", async () => {
+  const { VoiceAgentSession, createVoicePlaybackAgent, voiceInputConfig } = await import("./index.js");
+  assert.equal(voiceInputConfig.turnDetection.createResponse, false);
+  assert.deepEqual(createVoicePlaybackAgent("alloy").tools, []);
+  const turnId = "00000000-0000-4000-8000-000000000014";
+  const acknowledgement = "收到，我来处理。";
+  const assistantText = "Gmail 有一封新邮件。";
+  const spokenText = "任务已完成，结果已发到当前对话。";
+  const screen: string[] = [];
+  const sent: { response: { input: { content: { text: string }[] }[]; tool_choice: string; metadata: { jarvis_playback: string } } }[] = [];
+  let submitted = 0;
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  const voice = new VoiceAgentSession("session", {
+    submit: async input => {
+      assert.equal(input.text, "帮我看看新邮件");
+      submitted++;
+      return { turnId, acknowledgement, status: "accepted", assistantText: null };
+    },
+    get: async () => {
+      await finished;
+      return { turnId, acknowledgement, status: "completed", assistantText, spokenText };
+    },
+    changed: (_input, receipt) => { screen.push(receipt.assistantText ?? receipt.acknowledgement); },
+    error: assert.fail
+  }, event => sent.push(event as unknown as (typeof sent)[number]), () => true, async () => undefined);
+  voice.onTranscript("item", "帮我看看新邮件");
+  voice.onTranscript("item", "帮我看看新邮件");
+  await new Promise<void>(r => setImmediate(r));
+  assert.deepEqual(screen, [acknowledgement]);
+  voice.onPlaybackEvent({ type: "response.created", response: { id: "ack", metadata: sent[0]!.response.metadata } });
+  finish();
+  await new Promise<void>(r => setImmediate(r));
+  assert.deepEqual(screen, [acknowledgement, assistantText]);
+  assert.equal(submitted, 1);
+  assert.equal(sent.length, 1);
+  voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: "other" });
+  assert.equal(sent.length, 1);
+  voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: "ack" });
+  assert.deepEqual(sent.map(e => e.response.input[0]!.content[0]!.text), [acknowledgement, spokenText]);
+  assert.ok(!JSON.stringify(sent).includes(assistantText));
+  assert.ok(sent.every(e => e.response.tool_choice === "none"));
+});
+
+test("disconnected voice never plays a late backend result", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const receipt = { turnId: "00000000-0000-4000-8000-000000000015", status: "accepted", acknowledgement: "收到", assistantText: null };
+  let active = true;
+  let finish!: () => void;
+  const gate = new Promise<void>(r => { finish = r; });
+  const spoken: unknown[] = [];
+  const voice = new VoiceAgentSession("session", {
+    submit: async () => receipt, get: async () => { await gate; return { ...receipt, status: "completed", assistantText: "结果" }; },
+    changed: () => undefined, error: assert.fail
+  }, event => spoken.push(event), () => active, async () => undefined);
+  voice.onTranscript("input", "看下新邮件");
+  await new Promise<void>(r => setImmediate(r));
+  active = false;
+  finish();
+  await new Promise<void>(r => setImmediate(r));
+  assert.equal(spoken.length, 1);
+});
+
+test("delegated progress stays on screen and a cancelled task only speaks its terminal notice", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const base = { turnId: "00000000-0000-4000-8000-000000000018", acknowledgement: "收到" };
+  const notice = "任务已取消，详情已发到当前对话。";
+  const progress = "已创建后台任务，任务号为 123。";
+  const detail = "任务 123 已被用户取消。";
+  const screen: (string | null)[] = [];
+  const audio: { key: string; text: string }[] = [];
+  const voice = new VoiceAgentSession("session", {
+    submit: async () => ({ ...base, status: "delegated", assistantText: progress }),
+    get: async () => ({ ...base, status: "failed", assistantText: detail, spokenText: notice }),
+    changed: (_input, receipt) => screen.push(receipt.assistantText), error: assert.fail
+  }, event => audio.push({ key: event.event_id, text: event.response.input[0].content[0].text }), () => true, async () => undefined);
+  voice.onTranscript("item", "汇总文件");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(screen, [progress, detail]);
+  voice.onPlaybackEvent({ type: "response.created", response: { id: "ack", metadata: { jarvis_playback: audio[0]!.key } } });
+  voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: "ack" });
+  assert.deepEqual(audio.map(item => item.text), ["收到", notice]);
+});
+
+test("a rejected receipt and a repeated transcript do not lose the delivery notice or interrupt new speech", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const final = "收到一封来自客户的新邮件。".repeat(95);
+  const notice = "任务已完成，结果已发到当前对话。";
+  const receipt = { turnId: "00000000-0000-4000-8000-000000000016", status: "completed",
+    acknowledgement: "收到", assistantText: final, spokenText: notice };
+  const spoken: { key: string; text: string }[] = [];
+  const errors: string[] = [];
+  const voice = new VoiceAgentSession("session", {
+    submit: async () => receipt, get: assert.fail, changed: () => undefined, error: message => errors.push(message)
+  }, event => spoken.push({ key: event.event_id, text: event.response.input[0].content[0].text }), () => true);
+  voice.onTranscript("first", "查邮件");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  voice.onPlaybackEvent({ type: "input_audio_buffer.speech_started", item_id: "second" });
+  voice.onPlaybackEvent({ type: "error", error: { event_id: spoken[0]!.key } });
+  voice.onTranscript("first", "查邮件");
+  assert.equal(errors.length, 1);
+  assert.equal(spoken.length, 1);
+  voice.setPlaybackPaused(true);
+  voice.onTranscript("second", "");
+  assert.equal(spoken.length, 1);
+  voice.setPlaybackPaused(false);
+  for (let index = 1; index < spoken.length; index++) {
+    const { key } = spoken[index]!;
+    voice.onPlaybackEvent({ type: "response.created", response: { id: key, metadata: { jarvis_playback: key } } });
+    voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: key });
+  }
+  assert.deepEqual(spoken.map(part => part.text), ["收到", notice]);
+});
+
+test("interrupting a spoken conversational answer clears the rest of that answer", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const keys: string[] = [];
+  const dialogue = "声音遇到墙壁会反射回来。".repeat(90);
+  const voice = new VoiceAgentSession("session", {
+    submit: async () => ({ turnId: "00000000-0000-4000-8000-000000000017", status: "completed",
+      acknowledgement: "收到", assistantText: dialogue, spokenText: dialogue }),
+    get: assert.fail, changed: () => undefined, error: assert.fail
+  }, event => keys.push(event.event_id), () => true);
+  voice.onTranscript("input", "你能解释一下回声吗？");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  voice.onPlaybackEvent({ type: "response.created", response: { id: "ack", metadata: { jarvis_playback: keys[0] } } });
+  voice.onPlaybackEvent({ type: "output_audio_buffer.stopped" });
+  voice.onPlaybackEvent({ type: "response.created", response: { id: "result", metadata: { jarvis_playback: keys[1] } } });
+  voice.onPlaybackEvent({ type: "output_audio_buffer.cleared" });
+  assert.equal(keys.length, 2);
+  assert.equal(voice.busy, false);
+});

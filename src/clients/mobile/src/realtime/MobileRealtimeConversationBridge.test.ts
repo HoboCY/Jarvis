@@ -4,6 +4,8 @@ import type { RealtimeSession } from "@openai/agents-realtime";
 import { MobileRealtimeConversationBridge, type MobileRealtimePersistenceBackend } from "./MobileRealtimeConversationBridge.js";
 
 class FakeTransport {
+  readonly sent: unknown[] = [];
+  sendEvent(event: unknown): void { this.sent.push(event); }
   private readonly listeners = new Map<string, Set<(value: unknown) => void>>();
 
   on(type: string, listener: (value: unknown) => void): void {
@@ -23,20 +25,26 @@ class FakeTransport {
   }
 }
 
-test("MobileRealtimeConversationBridge marks lifecycle and persists transcript events", async () => {
+test("MobileRealtimeConversationBridge routes finalized speech to the backend and ignores generated playback transcripts", async () => {
   const transport = new FakeTransport();
   const calls: string[] = [];
   const backend: MobileRealtimePersistenceBackend = {
     markConnected: async input => { calls.push(`connected:${input.sessionId}`); },
     markEnded: async input => { calls.push(`ended:${input.status}`); },
-    ingest: async input => { calls.push(`ingest:${input.events[0]!.role}:${input.events[0]!.status}`); }
+    voiceTurns: {
+      submit: async input => {
+        calls.push(`submit:${input.text}`);
+        return { turnId: "00000000-0000-4000-8000-000000000001", acknowledgement: "收到", status: "completed",
+          assistantText: "邮件里有周五的交付清单。", spokenText: "任务已完成，结果已发到当前对话。" };
+      },
+      get: assert.fail, changed: (_input, receipt) => { calls.push("display:" + receipt.assistantText); }, error: assert.fail
+    }
   };
   const session = {
     transport,
     close: () => { calls.push("closed"); }
   } as unknown as RealtimeSession;
   const bridge = new MobileRealtimeConversationBridge(
-    "conversation-1",
     "00000000-0000-7000-8000-000000000001",
     backend,
     () => "idempotency-key",
@@ -50,14 +58,21 @@ test("MobileRealtimeConversationBridge marks lifecycle and persists transcript e
   });
   transport.emit("output_text_delta", { itemId: "item-assistant", delta: "hi" });
   transport.emit("turn_done", { response: { output: [{ id: "item-assistant" }] } });
+  await new Promise<void>(r => setImmediate(r));
+  assert.equal(transport.sent.length, 1);
+  const ack = transport.sent[0] as { response: { metadata: { jarvis_playback: string } } };
+  transport.emit("*", { type: "response.created", response: { id: "ack", metadata: ack.response.metadata } });
+  transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "ack" });
+  assert.equal(transport.sent.length, 2);
+  assert.match(JSON.stringify(transport.sent[1]), /任务已完成，结果已发到当前对话/);
+  assert.doesNotMatch(JSON.stringify(transport.sent), /交付清单/);
   await bridge.close();
 
   assert.deepEqual(calls, [
     "connected:00000000-0000-7000-8000-000000000001",
+    "submit:hello",
+    "display:邮件里有周五的交付清单。",
     "closed",
-    "ingest:user:completed",
-    "ingest:assistant:streaming",
-    "ingest:assistant:completed",
     "ended:disconnected"
   ]);
 });
@@ -67,12 +82,11 @@ test("MobileRealtimeConversationBridge does not persist events after close or en
   let ingests = 0;
   let ends = 0;
   const bridge = new MobileRealtimeConversationBridge(
-    "conversation-1",
     "00000000-0000-7000-8000-000000000001",
     {
       markConnected: async () => undefined,
       markEnded: async () => { ends++; },
-      ingest: async () => { ingests++; }
+      voiceTurns: { submit: async () => { ingests++; }, get: assert.fail, changed: assert.fail, error: assert.fail }
     },
     () => "key",
     "external");
@@ -94,14 +108,13 @@ test("MobileRealtimeConversationBridge does not attach a session after close rac
   let releaseConnected!: () => void;
   let sessionCloses = 0;
   const bridge = new MobileRealtimeConversationBridge(
-    "conversation-1",
     "realtime-1",
     {
       markConnected: async () => new Promise<void>(resolve => {
         releaseConnected = resolve;
       }),
       markEnded: async () => undefined,
-      ingest: async () => undefined
+      voiceTurns: { submit: () => assert.fail("closed bridge submitted a turn"), get: assert.fail, changed: assert.fail, error: assert.fail }
     },
     () => "key",
     "external");

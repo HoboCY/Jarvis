@@ -67,6 +67,7 @@ public sealed class EfTextAgentStore(
         Guid conversationId,
         ContextAssembler assembler,
         string fixedInstructions,
+        long beforeSequence,
         CancellationToken cancellationToken)
     {
         var conversation = await db.Conversations.AsNoTracking().SingleOrDefaultAsync(
@@ -83,10 +84,11 @@ public sealed class EfTextAgentStore(
                 item => item.Id == summaryId && item.ConversationId == conversationId,
                 cancellationToken)
             : null;
+        if (currentSummary?.ToSequence >= beforeSequence) currentSummary = null;
         var summaryToSequence = currentSummary?.ToSequence ?? 0L;
         var messages = await db.Messages.AsNoTracking()
             .Where(message => message.ConversationId == conversationId
-                && message.Sequence > summaryToSequence
+                && message.Sequence > summaryToSequence && message.Sequence < beforeSequence
                 && message.Status == MessageStatus.Completed
                 && message.Text != null)
             .OrderByDescending(message => message.Sequence)

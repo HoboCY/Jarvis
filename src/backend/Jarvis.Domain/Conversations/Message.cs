@@ -29,7 +29,8 @@ public enum MessageStatus
     Streaming,
     Completed,
     Interrupted,
-    Failed
+    Failed,
+    WaitingForTasks
 }
 
 public sealed class Message
@@ -144,6 +145,29 @@ public sealed class Message
             string.IsNullOrWhiteSpace(clientRequestId) ? null : clientRequestId.Trim(),
             sequence,
             nowMs);
+    }
+
+    public static Message QueueVoiceReply(Message input, string acknowledgement, string workJson, long nowMs)
+    {
+        var reply = CreateAssistantTextMessage(Guid.CreateVersion7(), input.ConversationId, acknowledgement,
+            input.Sequence + 1, nowMs, $"voice-agent:{input.Id:D}");
+        reply.RealtimeSessionId = input.RealtimeSessionId;
+        reply.Status = MessageStatus.Pending;
+        reply.CompletedAtMs = null;
+        reply.MetadataJson = workJson;
+        return reply;
+    }
+
+    public void UpdateVoiceReply(MessageStatus status, string text, string metadataJson, long nowMs)
+    {
+        if (Status is not (MessageStatus.Streaming or MessageStatus.WaitingForTasks)
+            || status is not (MessageStatus.Completed or MessageStatus.Failed or MessageStatus.WaitingForTasks))
+            throw new InvalidOperationException("Invalid voice turn transition.");
+        Status = status;
+        Text = text;
+        MetadataJson = metadataJson;
+        CompletedAtMs = status == MessageStatus.WaitingForTasks ? null : nowMs;
+        Version++;
     }
 
     public static Message CreateRealtimeMessage(

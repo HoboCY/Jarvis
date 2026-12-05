@@ -51,6 +51,13 @@ public static class ConversationEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
+        group.MapPost("/{conversationId:guid}/turns/voice", AcceptVoiceTurnAsync)
+            .WithName("AcceptVoiceAgentTurn")
+            .Produces<VoiceAgentTurnResponse>(StatusCodes.Status202Accepted)
+            .ProducesProblem(400).ProducesProblem(401).ProducesProblem(404).ProducesProblem(409);
+        group.MapGet("/{conversationId:guid}/turns/voice/{turnId:guid}", GetVoiceTurnAsync)
+            .WithName("GetVoiceAgentTurn").Produces<VoiceAgentTurnResponse>().ProducesProblem(401).ProducesProblem(404);
+
         group.MapPost("/{conversationId:guid}/turns/text", ExecuteTextAgentTurnAsync)
             .WithName("CreateTextAgentTurn")
             .WithSummary("Executes a voice-independent text agent turn through the backend Microsoft Agent Framework harness.")
@@ -217,6 +224,29 @@ public static class ConversationEndpoints
             TextAgentTurnStatus.ProviderFailed => Problem(StatusCodes.Status502BadGateway, "Agent provider error", result.Detail),
             _ => Problem(StatusCodes.Status500InternalServerError, "Unexpected result", "The text agent turn could not be completed.")
         };
+    }
+
+    private static async Task<IResult> AcceptVoiceTurnAsync(Guid conversationId, HttpContext context,
+        IVoiceAgentTurns turns, VoiceAgentTurnRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(context, out var userId)) return TypedResults.Unauthorized();
+        if (!TextAgentService.TryNormalize(request.Turn, out var turn, out var error))
+            return Problem(400, "Invalid voice turn", error);
+        var result = await turns.AcceptAsync(userId, conversationId, request.RealtimeSessionId, turn, cancellationToken);
+        return result.Status switch
+        {
+            TextAgentTurnStatus.NotFound => TypedResults.NotFound(),
+            TextAgentTurnStatus.Conflict => Problem(409, "Voice item conflict", "The item already belongs to a different turn."),
+            _ => TypedResults.Accepted($"/api/v1/conversations/{conversationId}/turns/voice/{result.Turn!.TurnId}", result.Turn)
+        };
+    }
+
+    private static async Task<IResult> GetVoiceTurnAsync(Guid conversationId, Guid turnId, HttpContext context,
+        IVoiceAgentTurns turns, CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(context, out var userId)) return TypedResults.Unauthorized();
+        var result = await turns.GetAsync(userId, conversationId, turnId, cancellationToken);
+        return result is null ? TypedResults.NotFound() : TypedResults.Ok(result);
     }
 
     private static bool TryGetUserId(HttpContext context, out Guid userId)

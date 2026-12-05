@@ -239,6 +239,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{conversationId}/turns/voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AcceptVoiceAgentTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversationId}/turns/voice/{turnId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetVoiceAgentTurn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversationId}/turns/text": {
         parameters: {
             query?: never;
@@ -1253,11 +1285,12 @@ export interface components {
             startedAtMs: number | string;
             /** Format: int64 */
             completedAtMs: null | number | string;
+            voiceAcknowledgement?: null | string;
         };
         /** @enum {unknown} */
         MessageRoleValue: "user" | "assistant" | "tool" | "system";
         /** @enum {unknown} */
-        MessageStatusValue: "pending" | "streaming" | "completed" | "interrupted" | "failed";
+        MessageStatusValue: "pending" | "streaming" | "completed" | "interrupted" | "failed" | "waitingForTasks";
         MobilePairingExchangeRequest: {
             code: string;
             deviceName?: null | string;
@@ -1654,6 +1687,19 @@ export interface components {
             vipSenders?: null | string[];
             importantKeywords?: null | string[];
             autoMarkReadOnList?: null | boolean;
+        };
+        VoiceAgentTurnRequest: {
+            /** Format: uuid */
+            realtimeSessionId: string;
+            turn: components["schemas"]["TextAgentTurnRequest"];
+        };
+        VoiceAgentTurnResponse: {
+            /** Format: uuid */
+            turnId: string;
+            status: string;
+            acknowledgement: string;
+            assistantText: null | string;
+            spokenText?: null | string;
         };
         WakeWordBootstrapResponse: {
             enabled: boolean;
@@ -2310,6 +2356,109 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AcceptVoiceAgentTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceAgentTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceAgentTurnResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetVoiceAgentTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: string;
+                turnId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceAgentTurnResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

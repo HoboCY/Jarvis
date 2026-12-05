@@ -43,7 +43,8 @@ public enum MessageStatusValue
     Streaming,
     Completed,
     Interrupted,
-    Failed
+    Failed,
+    WaitingForTasks
 }
 
 [JsonConverter(typeof(CamelCaseEnumConverter<RealtimeSessionStatusValue>))]
@@ -101,7 +102,8 @@ public sealed record MessageResponse(
     string? ClientRequestId,
     long Sequence,
     long StartedAtMs,
-    long? CompletedAtMs);
+    long? CompletedAtMs,
+    string? VoiceAcknowledgement = null);
 
 public sealed record MessagePageResponse(
     IReadOnlyList<MessageResponse> Items,
@@ -126,6 +128,10 @@ public sealed record TextAgentTurnRequest(
     bool AllowWriteFiles = false,
     bool AllowRunCommands = false,
     bool AllowNetwork = false);
+
+public sealed record VoiceAgentTurnRequest(Guid RealtimeSessionId, TextAgentTurnRequest Turn);
+
+public sealed record VoiceAgentTurnResponse(Guid TurnId, string Status, string Acknowledgement, string? AssistantText, string? SpokenText = null);
 
 public sealed record TextAgentActionResult(
     string Type,

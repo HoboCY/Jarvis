@@ -34,7 +34,9 @@ interface Window {
       realtimeSessionId?: string;
       idempotencyKey: string;
     }) => Promise<unknown>;
+    getVoiceTurn: (conversationId: string, turnId: string) => Promise<unknown>;
     sendTextTurn?: (input: {
+      realtimeSessionId?: string;
       conversationId: string;
       clientRequestId: string;
       text: string;

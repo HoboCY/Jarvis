@@ -941,6 +941,163 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversationId}/turns/voice": {
+      "post": {
+        "tags": [
+          "ConversationEndpoints"
+        ],
+        "operationId": "AcceptVoiceAgentTurn",
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceAgentTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceAgentTurnResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/turns/voice/{turnId}": {
+      "get": {
+        "tags": [
+          "ConversationEndpoints"
+        ],
+        "operationId": "GetVoiceAgentTurn",
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "turnId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceAgentTurnResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalBearer": []
+          },
+          {
+            "MobileBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/conversations/{conversationId}/turns/text": {
       "post": {
         "tags": [
@@ -5677,6 +5834,12 @@
               "string"
             ],
             "format": "int64"
+          },
+          "voiceAcknowledgement": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -5694,7 +5857,8 @@
           "streaming",
           "completed",
           "interrupted",
-          "failed"
+          "failed",
+          "waitingForTasks"
         ]
       },
       "MobilePairingExchangeRequest": {
@@ -7319,6 +7483,55 @@
             "type": [
               "null",
               "boolean"
+            ]
+          }
+        }
+      },
+      "VoiceAgentTurnRequest": {
+        "required": [
+          "realtimeSessionId",
+          "turn"
+        ],
+        "type": "object",
+        "properties": {
+          "realtimeSessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "turn": {
+            "$ref": "#/components/schemas/TextAgentTurnRequest"
+          }
+        }
+      },
+      "VoiceAgentTurnResponse": {
+        "required": [
+          "turnId",
+          "status",
+          "acknowledgement",
+          "assistantText"
+        ],
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "acknowledgement": {
+            "type": "string"
+          },
+          "assistantText": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "spokenText": {
+            "type": [
+              "null",
+              "string"
             ]
           }
         }

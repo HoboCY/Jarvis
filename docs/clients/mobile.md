@@ -67,8 +67,8 @@ Mobile device identity and does not require a Desktop device to be online.
 
 ## Voice, text and recovery
 
-Mobile sends the ephemeral Realtime client secret directly to
-`https://api.openai.com/v1/realtime/calls` through the app-owned
+Mobile sends the ephemeral Realtime client secret to the HTTPS WebRTC endpoint
+returned by the Control Plane through the app-owned
 `ReactNativeWebRTCTransport`. It never ships a standard OpenAI key, stores raw
 audio, or proxies audio through C#. The native adapter requests microphone
 permission, starts/stops the cross-platform `react-native-incall-manager`
@@ -80,13 +80,17 @@ iOS auto-route limitation), the UI intentionally shows `unknown` rather than
 claiming the policy was applied. AppState transitions close the microphone,
 Realtime transport and SignalR connection when leaving the foreground.
 
-Typed messages and voice events use the same persisted `conversationId`.
-Text-first turns can be sent directly through `POST /api/v1/conversations/{conversationId}/turns/text`
-without connecting Realtime voice first (handled by the backend Microsoft Agent Framework Harness
-with task, memory, and email triage tools). When an active voice session is running, a typed
-message is accepted by the backend before the active voice response is interrupted and a text-only
-response is requested. Realtime connected/ended markers and normalized text/transcript events are
-persisted; audio is not.
+Typed messages and microphone input share a conversation and the backend Agent's
+task, memory, and email tools. Keyboard input uses `POST /api/v1/conversations/{conversationId}/turns/text`
+even while voice is connected. Each final microphone transcript goes to
+`POST /api/v1/conversations/{conversationId}/turns/voice` with its original audio item ID.
+The screen shows the acknowledgement and the full result. During an active voice
+session, Realtime speaks the acknowledgement and a short notice when the backend
+has posted the result to the conversation. Background progress stays on screen.
+A failed or cancelled task gets a short notice reflecting its outcome. Ordinary
+conversation and clarification questions can be spoken directly. If the user
+closes voice during a query, the backend saves the result in the original
+conversation. [Voice turn architecture](../adr/ADR-012-backend-agent-voice-turns.md)
 
 ## Self-service mailbox onboarding (Outlook / Gmail)
 
