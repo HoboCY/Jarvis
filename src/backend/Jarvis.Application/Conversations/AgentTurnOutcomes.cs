@@ -29,6 +29,22 @@ public static class AgentTurnOutcomes
     public const string Partial = "任务未能全部完成，详情已发到当前对话。";
     public const string Interrupted = "这次处理已中断，部分操作可能已经执行。";
 
+    public static string? AcknowledgementForTool(string? toolName) => toolName switch
+    {
+        "list_emails" => "好的，我帮你查一下邮件。",
+        "read_email" => "好的，我打开邮件看一下。",
+        "mark_emails_read" => "好的，我帮你标记已读。",
+        "propose_email_action" => "好的，我来准备操作确认。",
+        "list_email_accounts" => "好的，我查一下邮箱连接状态。",
+        "get_email_monitor_status" or "configure_email_monitor" => "好的，我看一下邮件监控设置。",
+        "delegate_task" => "好的，我帮你安排后台任务。",
+        "get_task_status" => "好的，我查一下任务进度。",
+        "cancel_task" => "好的，我帮你取消这个任务。",
+        "remember_fact" => null,
+        _ when !string.IsNullOrWhiteSpace(toolName) => Acknowledgement,
+        _ => null
+    };
+
     public static AgentTurnOutcome InterruptedOutcome { get; } = new(MessageStatus.Failed, Interrupted, Error: Interrupted);
 
     public static Guid[] DelegatedTasks(IReadOnlyList<TextAgentActionResult>? actions) => actions?

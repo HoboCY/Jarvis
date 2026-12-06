@@ -2,9 +2,31 @@ import { RealtimeAgent, type RealtimeClientMessage } from "@openai/agents-realti
 import { z } from "zod";
 
 export const voiceInputConfig = {
-  transcription: { model: "gpt-4o-mini-transcribe" },
-  turnDetection: { type: "server_vad", createResponse: false, interruptResponse: true }
+  noiseReduction: { type: "near_field" },
+  transcription: { model: "gpt-4o-mini-transcribe", language: "zh" },
+  turnDetection: {
+    type: "server_vad",
+    createResponse: false,
+    interruptResponse: true,
+    threshold: 0.6,
+    prefixPaddingMs: 300,
+    silenceDurationMs: 1000
+  }
 } as const;
+
+const ignoredTranscriptFillers = /^(?:eh|uh+|um+|hm+|er|erm|ah+|ugh|mm+|呃+)$/iu;
+
+export function isIgnoredVoiceTranscript(transcript: string): boolean {
+  const trimmed = transcript.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const normalized = trimmed.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, "");
+  if (!normalized || !/[\p{L}\p{N}]/u.test(normalized)) {
+    return true;
+  }
+  return ignoredTranscriptFillers.test(normalized);
+}
 
 export function createVoicePlaybackAgent(voice: string) {
   return new RealtimeAgent({
@@ -18,7 +40,7 @@ export function createVoicePlaybackAgent(voice: string) {
 const receiptSchema = z.object({
   turnId: z.string().uuid(),
   status: z.enum(["accepted", "delegated", "completed", "failed"]),
-  acknowledgement: z.string().min(1),
+  acknowledgement: z.string().nullish(),
   assistantText: z.string().nullable(),
   spokenText: z.string().min(1).nullish()
 });
@@ -59,19 +81,23 @@ export class VoiceAgentSession {
     return this.capturing || this.pending > this.delegated || !!this.speaking || this.speechQueue.length > 0;
   }
 
+  get isSpeaking(): boolean {
+    return !!this.speaking;
+  }
+
   setPlaybackPaused(paused: boolean): void {
     this.playbackPaused = paused;
     if (!paused) this.pump();
   }
 
-  onTranscript(itemId: string, transcript: string, sessionId = this.sessionId): void {
+  onTranscript(itemId: string, transcript: string, sessionId = this.sessionId): boolean {
     const text = transcript.trim();
     const identity = sessionId + "/" + itemId;
-    if (!this.current() || !itemId || this.seen.has(identity)) return;
+    if (!this.current() || !itemId || this.seen.has(identity)) return false;
     if (!this.capturingItem || this.capturingItem === itemId) this.capturing = false;
-    if (!text) {
+    if (isIgnoredVoiceTranscript(text)) {
       this.pump();
-      return;
+      return false;
     }
     this.seen.add(identity);
     this.pending++;
@@ -79,6 +105,7 @@ export class VoiceAgentSession {
     const admission = this.admissions.then(() => this.request(() => this.backend.submit(input)));
     this.admissions = admission.then(() => undefined, () => undefined);
     void this.follow(input, admission);
+    return true;
   }
 
   private async request(read: () => Promise<unknown>): Promise<VoiceTurnReceipt> {
@@ -96,24 +123,36 @@ export class VoiceAgentSession {
 
   private async follow(input: VoiceTurnInput, admission: Promise<VoiceTurnReceipt>): Promise<void> {
     let delegated = false;
+    let acknowledged = false;
+    const maybeAcknowledge = (current: VoiceTurnReceipt): void => {
+      const ack = current.acknowledgement?.trim();
+      if (!acknowledged && ack && (current.status === "accepted" || current.status === "delegated")) {
+        acknowledged = true;
+        this.enqueue(ack, current.turnId + "-accepted");
+      }
+    };
     try {
       let receipt = await admission;
       if (!this.current()) return;
       this.backend.changed(input, receipt);
-      this.enqueue(receipt.acknowledgement, receipt.turnId + "-accepted");
+      maybeAcknowledge(receipt);
       this.enqueueOutcome(receipt);
       while ((receipt.status === "accepted" || receipt.status === "delegated") && this.current()) {
         const previousStatus = receipt.status;
+        const previousAcknowledgement = receipt.acknowledgement ?? null;
         if (previousStatus === "delegated" && !delegated) {
           delegated = true;
           this.delegated++;
         }
-        await this.wait(previousStatus === "delegated" ? 3000 : 450);
+        await this.wait(previousStatus === "delegated" ? 3000 : 300);
         if (!this.current()) return;
         receipt = await this.request(() => this.backend.get(receipt.turnId));
         if (!this.current()) return;
-        if (receipt.status !== previousStatus) {
+        if (receipt.status !== previousStatus || (receipt.acknowledgement ?? null) !== previousAcknowledgement) {
           this.backend.changed(input, receipt);
+        }
+        maybeAcknowledge(receipt);
+        if (receipt.status !== previousStatus) {
           this.enqueueOutcome(receipt);
         }
       }

@@ -54,6 +54,7 @@ public interface ITextAgentRuntime
     Task<TextAgentRuntimeResult> RunTurnAsync(
         TextAgentRuntimeRequest request,
         Func<string, Task> onTextDelta,
+        Func<string, Task> onToolStarting,
         CancellationToken cancellationToken);
 }
 
@@ -108,11 +109,36 @@ public sealed class TextAgentService(
 
     /// <param name="onFragment">Receives the reply as it is written, already free of anything the saved reply drops.</param>
     public async Task<TextAgentRuntimeResult?> RunAsync(AcceptedAgentTurn turn, Func<string, Task> onFragment,
-        CancellationToken cancellationToken)
+        Func<string, Task> onAcknowledgement, CancellationToken cancellationToken)
     {
         var (userId, conversationId, normalizedKey, normalizedRequest, userMessageId, userMessageSequence, voice) = turn;
+        var acknowledged = false;
+        async Task NotifyToolAsync(string toolName)
+        {
+            if (!voice || acknowledged)
+            {
+                return;
+            }
+
+            if (AgentTurnOutcomes.AcknowledgementForTool(toolName) is not { } ack)
+            {
+                return;
+            }
+
+            acknowledged = true;
+            try
+            {
+                await onAcknowledgement(ack);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Acknowledgement failure must not abort tool execution.
+            }
+        }
+
         if (TryExtractExplicitTaskGoal(normalizedRequest.Text, out var explicitGoal))
         {
+            await NotifyToolAsync("delegate_task");
             return await ExecuteExplicitTaskTurnAsync(userId, conversationId, normalizedKey, normalizedRequest,
                 userMessageId, explicitGoal, cancellationToken);
         }
@@ -161,6 +187,7 @@ public sealed class TextAgentService(
                     AllowRunCommands: normalizedRequest.AllowRunCommands,
                     AllowNetwork: normalizedRequest.AllowNetwork),
                 delta => fragments.Next(delta) is { Length: > 0 } shown ? onFragment(shown) : Task.CompletedTask,
+                NotifyToolAsync,
                 cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)

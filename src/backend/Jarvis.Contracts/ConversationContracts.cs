@@ -131,7 +131,12 @@ public sealed record TextAgentTurnRequest(
 
 public sealed record VoiceAgentTurnRequest(Guid RealtimeSessionId, TextAgentTurnRequest Turn);
 
-public sealed record VoiceAgentTurnResponse(Guid TurnId, string Status, string Acknowledgement, string? AssistantText, string? SpokenText = null);
+public sealed record VoiceAgentTurnResponse(
+    Guid TurnId,
+    string Status,
+    string? Acknowledgement,
+    string? AssistantText,
+    string? SpokenText = null);
 
 public sealed record TextAgentActionResult(
     string Type,

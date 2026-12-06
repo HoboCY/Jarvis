@@ -50,16 +50,27 @@ public sealed class TextAgentApiTests
             Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
             Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
             var accepted = (await first.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>())!;
-            var duplicate = await second.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>();
-            Assert.Equal(accepted, duplicate);
+            var duplicate = (await second.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>())!;
+            Assert.Equal(accepted.TurnId, duplicate.TurnId);
             Assert.Equal("accepted", accepted.Status);
-            Assert.NotEmpty(accepted.Acknowledgement);
+            Assert.Equal("accepted", duplicate.Status);
+            Assert.True(accepted.Acknowledgement is null or "好的，我帮你查一下邮件。");
             Assert.Null(accepted.AssistantText);
             Assert.Null(accepted.SpokenText);
 
             await gmail.ListEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            var pending = await client.GetFromJsonAsync<VoiceAgentTurnResponse>(first.Headers.Location);
-            Assert.Equal(accepted, pending);
+            VoiceAgentTurnResponse? pending = null;
+            using (var ackTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                do
+                {
+                    pending = await client.GetFromJsonAsync<VoiceAgentTurnResponse>(first.Headers.Location, ackTimeout.Token);
+                    if (pending!.Acknowledgement is not null) break;
+                    await Task.Delay(20, ackTimeout.Token);
+                } while (true);
+            }
+            Assert.Equal("accepted", pending.Status);
+            Assert.Equal("好的，我帮你查一下邮件。", pending.Acknowledgement);
             using var conflicting = await client.PostAsJsonAsync(path, request with { Turn = request.Turn with { Text = "另一条指令" } });
             Assert.Equal(HttpStatusCode.Conflict, conflicting.StatusCode);
             release.TrySetResult();
@@ -73,13 +84,19 @@ public sealed class TextAgentApiTests
             Assert.Equal("completed", result.Status);
             Assert.Equal(final, result.AssistantText);
             Assert.Equal("任务已完成，结果已发到当前对话。", result.SpokenText);
+            Assert.Equal("好的，我帮你查一下邮件。", result.Acknowledgement);
             using var replay = await client.PostAsJsonAsync(path, request);
             Assert.Equal(result, await replay.Content.ReadFromJsonAsync<VoiceAgentTurnResponse>());
             Assert.Equal(1, gmail.ListCalls);
             var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
             Assert.Collection(saved.Messages,
                 user => { Assert.Equal(MessageInputModalityValue.Voice, user.InputModality); Assert.Equal(request.Turn.Text, user.Text); },
-                reply => { Assert.Equal(final, reply.Text); Assert.Equal(MessageStatusValue.Completed, reply.Status); });
+                reply =>
+                {
+                    Assert.Equal(final, reply.Text);
+                    Assert.Equal(MessageStatusValue.Completed, reply.Status);
+                    Assert.Equal("好的，我帮你查一下邮件。", reply.VoiceAcknowledgement);
+                });
         }
         finally
         {
@@ -139,6 +156,7 @@ public sealed class TextAgentApiTests
         using var accepted = await client.PostAsJsonAsync($"/api/v1/conversations/{conversation.Id}/turns/voice",
             new VoiceAgentTurnRequest(session, new("voice", input)));
         var receipt = await WaitForVoiceStatusAsync(client, accepted.Headers.Location!, status);
+        Assert.Null(receipt.Acknowledgement);
         Assert.Equal(answer, receipt.AssistantText);
         Assert.Equal(speech, receipt.SpokenText);
     }
@@ -159,6 +177,7 @@ public sealed class TextAgentApiTests
         Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
         var location = accepted.Headers.Location!;
         var delegated = await WaitForVoiceStatusAsync(client, location, "delegated");
+        Assert.Equal("好的，我帮你安排后台任务。", delegated.Acknowledgement);
         Assert.Contains("已为你创建后台任务", delegated.AssistantText, StringComparison.Ordinal);
         Assert.Null(delegated.SpokenText);
         using (var scope = factory.Services.CreateScope())

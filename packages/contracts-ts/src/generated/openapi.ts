@@ -1697,7 +1697,7 @@ export interface components {
             /** Format: uuid */
             turnId: string;
             status: string;
-            acknowledgement: string;
+            acknowledgement: null | string;
             assistantText: null | string;
             spokenText?: null | string;
         };

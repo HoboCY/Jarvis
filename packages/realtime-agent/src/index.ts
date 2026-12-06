@@ -377,5 +377,5 @@ export type RealtimeSessionFactory = (
 
 export { RealtimeAgent, RealtimeSession, type RealtimeSessionOptions };
 
-export { createVoicePlaybackAgent, voiceInputConfig, VoiceAgentSession } from "./voice-turn.js";
+export { createVoicePlaybackAgent, isIgnoredVoiceTranscript, voiceInputConfig, VoiceAgentSession } from "./voice-turn.js";
 export type { VoiceTurnBackend, VoiceTurnInput, VoiceTurnReceipt } from "./voice-turn.js";

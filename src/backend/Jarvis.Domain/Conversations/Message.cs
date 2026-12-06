@@ -151,15 +151,26 @@ public sealed class Message
             nowMs);
     }
 
-    public static Message QueueAgentReply(Message input, string acknowledgement, string workJson, long nowMs)
+    public static Message QueueAgentReply(Message input, string? initialText, string workJson, long nowMs)
     {
-        var reply = CreateAssistantTextMessage(Guid.CreateVersion7(), input.ConversationId, acknowledgement,
-            input.Sequence + 1, nowMs, $"{AgentReplyKeyPrefix}{input.Id:D}");
-        reply.RealtimeSessionId = input.RealtimeSessionId;
-        reply.Status = MessageStatus.Pending;
-        reply.CompletedAtMs = null;
-        reply.MetadataJson = workJson;
-        return reply;
+        var normalizedText = string.IsNullOrWhiteSpace(initialText) ? null : initialText.Trim();
+        return new Message(
+            Guid.CreateVersion7(),
+            input.ConversationId,
+            MessageRole.Assistant,
+            null,
+            MessageOutputModality.Text,
+            normalizedText,
+            null,
+            $"{AgentReplyKeyPrefix}{input.Id:D}",
+            input.Sequence + 1,
+            nowMs)
+        {
+            RealtimeSessionId = input.RealtimeSessionId,
+            Status = MessageStatus.Pending,
+            CompletedAtMs = null,
+            MetadataJson = workJson
+        };
     }
 
     public void UpdateAgentReply(MessageStatus status, string text, string metadataJson, long nowMs)
