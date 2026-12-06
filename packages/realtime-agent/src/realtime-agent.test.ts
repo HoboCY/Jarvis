@@ -492,7 +492,7 @@ test("voice displays the email result and only plays the receipt and delivery no
       await finished;
       return { turnId, acknowledgement, status: "completed", assistantText, spokenText };
     },
-    changed: (_input, receipt) => { screen.push(receipt.assistantText ?? receipt.acknowledgement); },
+    changed: (_input, receipt) => { screen.push(receipt.assistantText ?? receipt.acknowledgement ?? ""); },
     error: assert.fail
   }, event => sent.push(event as unknown as (typeof sent)[number]), () => true, async () => undefined);
   voice.onTranscript("item", "帮我看看新邮件");
@@ -558,7 +558,7 @@ test("a rejected receipt and a repeated transcript do not lose the delivery noti
   const final = "收到一封来自客户的新邮件。".repeat(95);
   const notice = "任务已完成，结果已发到当前对话。";
   const receipt = { turnId: "00000000-0000-4000-8000-000000000016", status: "completed",
-    acknowledgement: "收到", assistantText: final, spokenText: notice };
+    acknowledgement: null, assistantText: final, spokenText: notice };
   const spoken: { key: string; text: string }[] = [];
   const errors: string[] = [];
   const voice = new VoiceAgentSession("session", {
@@ -580,7 +580,7 @@ test("a rejected receipt and a repeated transcript do not lose the delivery noti
     voice.onPlaybackEvent({ type: "response.created", response: { id: key, metadata: { jarvis_playback: key } } });
     voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: key });
   }
-  assert.deepEqual(spoken.map(part => part.text), ["收到", notice]);
+  assert.deepEqual(spoken.map(part => part.text), [notice]);
 });
 
 test("interrupting a spoken conversational answer clears the rest of that answer", async () => {
@@ -589,16 +589,14 @@ test("interrupting a spoken conversational answer clears the rest of that answer
   const dialogue = "声音遇到墙壁会反射回来。".repeat(90);
   const voice = new VoiceAgentSession("session", {
     submit: async () => ({ turnId: "00000000-0000-4000-8000-000000000017", status: "completed",
-      acknowledgement: "收到", assistantText: dialogue, spokenText: dialogue }),
+      acknowledgement: null, assistantText: dialogue, spokenText: dialogue }),
     get: assert.fail, changed: () => undefined, error: assert.fail
   }, event => keys.push(event.event_id), () => true);
   voice.onTranscript("input", "你能解释一下回声吗？");
   await new Promise<void>(resolve => setImmediate(resolve));
-  voice.onPlaybackEvent({ type: "response.created", response: { id: "ack", metadata: { jarvis_playback: keys[0] } } });
-  voice.onPlaybackEvent({ type: "output_audio_buffer.stopped" });
-  voice.onPlaybackEvent({ type: "response.created", response: { id: "result", metadata: { jarvis_playback: keys[1] } } });
+  voice.onPlaybackEvent({ type: "response.created", response: { id: "result", metadata: { jarvis_playback: keys[0] } } });
   voice.onPlaybackEvent({ type: "output_audio_buffer.cleared" });
-  assert.equal(keys.length, 2);
+  assert.equal(keys.length, 1);
   assert.equal(voice.busy, false);
 });
 
@@ -650,4 +648,88 @@ test("VoiceAgentSession ignores non-actionable noise transcripts and accepts val
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(submitted, ["好", "嗯", "ok", "帮我看看新邮件"]);
   assert.equal(sent.length, 1);
+});
+
+test("VoiceAgentSession skips acknowledgement for pure conversation and speaks tool acknowledgement when it appears", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const spoken: string[] = [];
+  const changedStates: Array<string | null | undefined> = [];
+  let pollCount = 0;
+  const voice = new VoiceAgentSession("session", {
+    submit: async input => {
+      if (input.itemId === "dialogue-1") {
+        return {
+          turnId: "00000000-0000-4000-8000-000000000021",
+          status: "accepted",
+          acknowledgement: null,
+          assistantText: null
+        };
+      }
+      if (input.itemId === "tool-1") {
+        return {
+          turnId: "00000000-0000-4000-8000-000000000022",
+          status: "accepted",
+          acknowledgement: null,
+          assistantText: null
+        };
+      }
+      return {
+        turnId: "00000000-0000-4000-8000-000000000023",
+        status: "completed",
+        acknowledgement: "好的，我帮你查一下邮件。",
+        assistantText: "共 0 封未读",
+        spokenText: "任务已完成，结果已发到当前对话。"
+      };
+    },
+    get: async turnId => {
+      if (turnId === "00000000-0000-4000-8000-000000000021") {
+        return {
+          turnId,
+          status: "completed",
+          acknowledgement: null,
+          assistantText: "我可以帮你查邮件、安排后台任务。",
+          spokenText: "我可以帮你查邮件、安排后台任务。"
+        };
+      }
+      pollCount++;
+      if (pollCount === 1) {
+        return {
+          turnId,
+          status: "accepted",
+          acknowledgement: "好的，我帮你查一下邮件。",
+          assistantText: null
+        };
+      }
+      return {
+        turnId,
+        status: "completed",
+        acknowledgement: "好的，我帮你查一下邮件。",
+        assistantText: "共 1 封未读",
+        spokenText: "任务已完成，结果已发到当前对话。"
+      };
+    },
+    changed: (_input, receipt) => changedStates.push(receipt.acknowledgement),
+    error: assert.fail
+  }, event => {
+    const sent = event as unknown as { response: { metadata: { jarvis_playback: string }; input: Array<{ content: Array<{ text: string }> }> } };
+    spoken.push(sent.response.input[0]!.content[0]!.text);
+    voice.onPlaybackEvent({ type: "response.created", response: { id: sent.response.metadata.jarvis_playback, metadata: sent.response.metadata } });
+    voice.onPlaybackEvent({ type: "output_audio_buffer.stopped", response_id: sent.response.metadata.jarvis_playback });
+  }, () => true, async () => undefined);
+
+  voice.onTranscript("dialogue-1", "你能帮我做什么");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(spoken, ["我可以帮你查邮件、安排后台任务。"]);
+
+  spoken.length = 0;
+  changedStates.length = 0;
+  voice.onTranscript("tool-1", "查一下邮件");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(changedStates, [null, "好的，我帮你查一下邮件。", "好的，我帮你查一下邮件。"]);
+  assert.deepEqual(spoken, ["好的，我帮你查一下邮件。", "任务已完成，结果已发到当前对话。"]);
+
+  spoken.length = 0;
+  voice.onTranscript("already-done", "立刻完成的");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(spoken, ["任务已完成，结果已发到当前对话。"]);
 });

@@ -2663,7 +2663,7 @@ test("production microphone transcript goes to the backend once and playback tra
       submit: async input => {
         inputs.push(input.text);
         return { turnId: "00000000-0000-4000-8000-000000000001", status: "completed",
-          acknowledgement: "收到", assistantText: "没有新邮件" };
+          acknowledgement: null, assistantText: "没有新邮件" };
       },
       get: assert.fail, changed: () => undefined, error: assert.fail
     }
@@ -2685,11 +2685,7 @@ test("production microphone transcript goes to the backend once and playback tra
     assert.deepEqual(ingested, []);
     assert.equal(session.transport.sentEvents.length, 1);
     // A legacy backend omits spokenText. The desktop must not send its email result to Realtime.
-    const first = session.transport.sentEvents[0] as { response: { metadata: { jarvis_playback: string } } };
-    session.transport.emit("*", { type: "response.created", response: { id: "ack", metadata: first.response.metadata } });
-    session.transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "ack" });
-    assert.equal(session.transport.sentEvents.length, 2);
-    assert.match(JSON.stringify(session.transport.sentEvents[1]), /回复已发到当前对话/);
+    assert.match(JSON.stringify(session.transport.sentEvents[0]), /回复已发到当前对话/);
     assert.doesNotMatch(JSON.stringify(session.transport.sentEvents), /没有新邮件/);
   } finally {
     await controller.disconnect();
@@ -2713,13 +2709,18 @@ test("wake noise transcript like Eh. while user starts speaking keeps mic open a
           inputs.push(input.text);
           return {
             turnId: "00000000-0000-4000-8000-000000000101",
-            status: "completed",
-            acknowledgement: "收到，我来处理。",
-            assistantText: "已为你查看。",
-            spokenText: "任务已完成，结果已发到当前对话。"
+            status: "accepted",
+            acknowledgement: "好的，我帮你查一下邮件。",
+            assistantText: null
           };
         },
-        get: assert.fail,
+        get: async () => ({
+          turnId: "00000000-0000-4000-8000-000000000101",
+          status: "completed",
+          acknowledgement: "好的，我帮你查一下邮件。",
+          assistantText: "已为你查看。",
+          spokenText: "任务已完成，结果已发到当前对话。"
+        }),
         changed: () => undefined,
         error: assert.fail
       }
@@ -2776,7 +2777,7 @@ test("wake noise transcript like Eh. while user starts speaking keeps mic open a
     assert.equal(controller.wakeState, "standby");
     assert.equal(track.enabled, false);
     assert.equal(session.transport.sentEvents.length, 1);
-    assert.match(JSON.stringify(session.transport.sentEvents[0]), /收到，我来处理。/);
+    assert.match(JSON.stringify(session.transport.sentEvents[0]), /好的，我帮你查一下邮件。/);
   } finally {
     await controller.disconnect();
   }
@@ -3014,7 +3015,7 @@ test("queued playback stays paused while wake acknowledgement and awake listenin
           return {
             turnId: "00000000-0000-4000-8000-000000000302",
             status: "completed",
-            acknowledgement: "收到第二轮",
+            acknowledgement: null,
             assistantText: "第二轮结果",
             spokenText: "第二轮已完成"
           };
@@ -3232,12 +3233,11 @@ test("realtime wake acknowledgement interrupts active voiceTurns playback before
       voiceTurns: {
         submit: async () => ({
           turnId: "00000000-0000-4000-8000-000000000403",
-          status: "completed",
-          acknowledgement: "收到，我来处理。",
-          assistantText: "好的",
-          spokenText: "任务已完成"
+          status: "accepted",
+          acknowledgement: "好的，我帮你查一下邮件。",
+          assistantText: null
         }),
-        get: () => assert.fail(),
+        get: () => new Promise(() => undefined),
         changed: () => undefined,
         error: () => assert.fail()
       }
@@ -3379,6 +3379,63 @@ test("realtime wake acknowledgement resolves after timeoutMs if output_audio_buf
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(controller.wakeState, "awake");
     assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("pure conversation voice turn without acknowledgement plays only the reply", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-pure-dialogue-turn",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async () => ({
+          turnId: "00000000-0000-4000-8000-000000000407",
+          status: "completed",
+          acknowledgement: null,
+          assistantText: "我可以帮你查邮件、安排后台任务。",
+          spokenText: "我可以帮你查邮件、安排后台任务。"
+        }),
+        get: () => assert.fail(),
+        changed: () => undefined,
+        error: () => assert.fail()
+      }
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000408",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "dialogue-turn",
+      transcript: "你能帮我做什么"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+    assert.equal(session.transport.sentEvents.length, 1);
+    assert.match(JSON.stringify(session.transport.sentEvents[0]), /我可以帮你查邮件、安排后台任务。/);
   } finally {
     await controller.disconnect();
   }

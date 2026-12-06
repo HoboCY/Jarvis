@@ -793,7 +793,9 @@ export default function App(): React.JSX.Element {
         {voiceReplies.filter(reply => reply.conversationId === conversationId).map(voiceReply => (
           <View key={voiceReply.receipt.turnId}>
             <Text>{voiceReply.text}</Text>
-            <Text>{voiceReply.receipt.acknowledgement}</Text>
+            {!voiceReply.receipt.assistantText ? (
+              <Text>{voiceReply.receipt.acknowledgement ?? "思考中…"}</Text>
+            ) : null}
             <Text>{voiceReply.receipt.assistantText ?? "处理中…"}</Text>
           </View>
         ))}

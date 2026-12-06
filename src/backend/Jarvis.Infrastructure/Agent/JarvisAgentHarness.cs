@@ -29,10 +29,12 @@ public sealed partial class JarvisAgentHarness(
     public async Task<TextAgentRuntimeResult> RunTurnAsync(
         TextAgentRuntimeRequest request,
         Func<string, Task> onTextDelta,
+        Func<string, Task> onToolStarting,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(onTextDelta);
+        ArgumentNullException.ThrowIfNull(onToolStarting);
 
         var turnContext = new JarvisAgentTurnContext(request);
         var tools = new List<AITool>();
@@ -84,6 +86,15 @@ public sealed partial class JarvisAgentHarness(
                 var started = Stopwatch.GetTimestamp();
                 try
                 {
+                    try
+                    {
+                        await onToolStarting(toolName);
+                    }
+                    catch (Exception) when (!token.IsCancellationRequested)
+                    {
+                        // Acknowledgement failure must not prevent the tool from running.
+                    }
+
                     var result = await next(invocationContext, token);
                     if (logger.IsEnabled(LogLevel.Information))
                     {

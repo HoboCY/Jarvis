@@ -2803,6 +2803,8 @@ export function App() {
                         const duration = fromAssistant && previousMessage && previousMessage.role.toLowerCase() === "user"
                           ? formatTurnDuration(previousMessage.startedAtMs ?? previousMessage.completedAtMs, timestampMs)
                           : null;
+                        const statusLower = message.status.toLowerCase();
+                        const inFlight = fromAssistant && (statusLower === "pending" || statusLower === "streaming");
                         return (
                           <li
                             className={`is-${role} ${role === "user" ? "command-entry" : "briefing-card"}`}
@@ -2812,13 +2814,11 @@ export function App() {
                               role={role}
                               timestampMs={timestampMs}
                               duration={duration ? `耗时 ${duration}` : undefined}
-                              status={message.voiceAcknowledgement && ["pending", "streaming"].includes(message.status.toLowerCase())
-                                ? "处理中" : messageStatusLabel(message.status)}
+                              status={inFlight ? "处理中" : messageStatusLabel(message.status)}
                             />
-                            {message.voiceAcknowledgement && message.voiceAcknowledgement !== message.text && (
-                              <p className="message-text">{message.voiceAcknowledgement}</p>
-                            )}
-                            {fromAssistant ? (
+                            {inFlight ? (
+                              <p className="message-text">{message.voiceAcknowledgement || message.text || "正在思考…"}</p>
+                            ) : fromAssistant ? (
                               <MarkdownMessage content={message.text ?? "（无文字内容）"} />
                             ) : (
                               <p className="message-text">{message.text ?? "（无文字内容）"}</p>

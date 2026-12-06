@@ -84,4 +84,24 @@ public sealed class AgentTurnOutcomesTests
         Assert.Equal(new AgentTurnOutcome(MessageStatus.Failed, "结果一\n部分后台任务的结果暂时无法确认。", AgentTurnOutcomes.Partial),
             AgentTurnOutcomes.AfterTasks(voice: true, 2, [done]));
     }
+
+    [Theory]
+    [InlineData("list_emails", "好的，我帮你查一下邮件。")]
+    [InlineData("read_email", "好的，我打开邮件看一下。")]
+    [InlineData("mark_emails_read", "好的，我帮你标记已读。")]
+    [InlineData("propose_email_action", "好的，我来准备操作确认。")]
+    [InlineData("list_email_accounts", "好的，我查一下邮箱连接状态。")]
+    [InlineData("get_email_monitor_status", "好的，我看一下邮件监控设置。")]
+    [InlineData("configure_email_monitor", "好的，我看一下邮件监控设置。")]
+    [InlineData("delegate_task", "好的，我帮你安排后台任务。")]
+    [InlineData("get_task_status", "好的，我查一下任务进度。")]
+    [InlineData("cancel_task", "好的，我帮你取消这个任务。")]
+    [InlineData("remember_fact", null)]
+    [InlineData("custom_tool", AgentTurnOutcomes.Acknowledgement)]
+    [InlineData(null, null)]
+    [InlineData("   ", null)]
+    public void AcknowledgementForToolMatchesActionIntent(string? toolName, string? expected)
+    {
+        Assert.Equal(expected, AgentTurnOutcomes.AcknowledgementForTool(toolName));
+    }
 }

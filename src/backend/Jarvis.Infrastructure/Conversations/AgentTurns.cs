@@ -21,7 +21,7 @@ public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurn
     private const string LegacyReplyKeyPrefix = "voice-agent:";
     private static readonly TimeSpan TextPollInterval = TimeSpan.FromMilliseconds(50);
 
-    private sealed record Work(Guid InputId, long InputSequence, TextAgentTurnRequest Request, string Acknowledgement,
+    private sealed record Work(Guid InputId, long InputSequence, TextAgentTurnRequest Request, string? Acknowledgement,
         IReadOnlyList<TextAgentActionResult>? Actions = null, string? SpokenText = null, string? Error = null);
 
     private IQueryable<Message> Replies => db.Messages.Where(m => m.Role == MessageRole.Assistant && m.ClientRequestId != null
@@ -105,8 +105,8 @@ public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurn
                 MessageInputModality.Voice, null, MessageStatus.Completed, request.Text, key, sequence + 1, now)
             : Message.CreateTypedUserMessage(Guid.CreateVersion7(), conversationId, request.Text, request.ClientRequestId,
                 sequence + 1, now, externalItemId: key);
-        var reply = Message.QueueAgentReply(input, AgentTurnOutcomes.Acknowledgement,
-            JsonSerializer.Serialize(new Work(input.Id, input.Sequence, request, AgentTurnOutcomes.Acknowledgement)), now);
+        var reply = Message.QueueAgentReply(input, null,
+            JsonSerializer.Serialize(new Work(input.Id, input.Sequence, request, null)), now);
         db.Messages.AddRange(input, reply);
         conversation.RecordActivity(now);
         if (sessionId is null) AddOutbox("message.typed.created", conversation.UserId, input, now);
@@ -139,6 +139,7 @@ public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurn
         var reply = await Replies.AsNoTracking().SingleAsync(m => m.Id == id, cancellationToken);
         var userId = await db.Conversations.Where(c => c.Id == reply.ConversationId).Select(c => c.UserId).SingleAsync(cancellationToken);
         var work = ReadWork(reply);
+        var currentWork = work;
         var voice = reply.RealtimeSessionId.HasValue;
         TextAgentRuntimeResult? result;
         try
@@ -149,15 +150,31 @@ public sealed class AgentTurns(JarvisDbContext db, TimeProvider clock, AgentTurn
                 // A preview that cannot be delivered must not fail a turn whose tools may already have run.
                 try { await fragments.PublishAsync(userId, reply.ConversationId, reply.Id, voice, text, cancellationToken); }
                 catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
-            }, cancellationToken);
+            },
+            async acknowledgement =>
+            {
+                currentWork = currentWork with { Acknowledgement = acknowledgement };
+                var metadataJson = JsonSerializer.Serialize(currentWork);
+                try
+                {
+                    await Replies.Where(m => m.Id == reply.Id && m.Status == MessageStatus.Streaming)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(m => m.Text, m => string.IsNullOrWhiteSpace(m.Text) ? acknowledgement : m.Text)
+                            .SetProperty(m => m.MetadataJson, metadataJson)
+                            .SetProperty(m => m.Version, m => m.Version + 1),
+                            cancellationToken);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+            },
+            cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            await SaveReplyAsync(reply.Id, AgentTurnOutcomes.InterruptedOutcome, work,
+            await SaveReplyAsync(reply.Id, AgentTurnOutcomes.InterruptedOutcome, currentWork,
                 clock.GetUtcNow().ToUnixTimeMilliseconds(), cancellationToken);
             throw;
         }
-        await SaveReplyAsync(reply.Id, AgentTurnOutcomes.AfterRun(voice, result), work with { Actions = result?.Actions },
+        await SaveReplyAsync(reply.Id, AgentTurnOutcomes.AfterRun(voice, result), currentWork with { Actions = result?.Actions },
             clock.GetUtcNow().ToUnixTimeMilliseconds(), cancellationToken);
         return true;
     }
