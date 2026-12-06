@@ -15,6 +15,7 @@ export type MobileTypedMessageRequest = {
 /** Binds typed and voice turns to the same persisted conversation. */
 export class MobileConversationController {
   private conversationValue: MobileConversation | undefined;
+  private typedTurnsInFlight = 0;
 
   public constructor(
     private readonly backend: MobileConversationBackend,
@@ -23,6 +24,14 @@ export class MobileConversationController {
 
   public get conversationId(): string | undefined {
     return this.conversationValue?.id;
+  }
+
+  /**
+   * Whether a pushed reply update should re-read the open conversation. This device's own typed turn is read when
+   * its request settles instead; reading earlier would show the message while it is still pending in the input box.
+   */
+  public shouldRefreshOn(update: { conversationId: string; voiceTurn: boolean }): boolean {
+    return update.conversationId === this.conversationValue?.id && (update.voiceTurn || this.typedTurnsInFlight === 0);
   }
 
   public async open(conversationId?: string, title?: string | null): Promise<MobileConversation> {
@@ -46,13 +55,18 @@ export class MobileConversationController {
       throw new Error("A bounded typed-message idempotency key is required.");
     }
 
-    return this.backend.sendTextTurn(
-      conversationId,
-      {
-        clientRequestId: key,
-        text: normalized,
-        preferredDeviceId: preferredDeviceId ?? null
-      },
-      key);
+    this.typedTurnsInFlight++;
+    try {
+      return await this.backend.sendTextTurn(
+        conversationId,
+        {
+          clientRequestId: key,
+          text: normalized,
+          preferredDeviceId: preferredDeviceId ?? null
+        },
+        key);
+    } finally {
+      this.typedTurnsInFlight--;
+    }
   }
 }

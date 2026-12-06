@@ -49,3 +49,23 @@ test("MobileConversationController reports a backend failure to the caller", asy
   await assert.rejects(controller.sendTyped("hello"), /persist failed/);
   assert.deepEqual(backend.persisted, []);
 });
+
+test("MobileConversationController holds reply-update refreshes while its own typed turn is in flight", async () => {
+  const backend = new FakeConversationBackend();
+  let duringTurn: boolean[] = [];
+  const controller = new MobileConversationController(backend, () => "typed-key-3");
+  const id = (await controller.open()).id;
+  backend.sendTextTurn = async () => {
+    duringTurn = [
+      controller.shouldRefreshOn({ conversationId: id, voiceTurn: false }),
+      controller.shouldRefreshOn({ conversationId: id, voiceTurn: true })
+    ];
+    throw new Error("502");
+  };
+
+  assert.equal(controller.shouldRefreshOn({ conversationId: id, voiceTurn: false }), true);
+  assert.equal(controller.shouldRefreshOn({ conversationId: "another-conversation", voiceTurn: false }), false);
+  await assert.rejects(controller.sendTyped("hello"), /502/);
+  assert.deepEqual(duringTurn, [false, true]);
+  assert.equal(controller.shouldRefreshOn({ conversationId: id, voiceTurn: false }), true);
+});

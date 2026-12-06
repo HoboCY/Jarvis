@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Jarvis.Infrastructure.Conversations;
 
-public sealed partial class VoiceAgentWorker(IServiceScopeFactory scopes, ILogger<VoiceAgentWorker> logger) : BackgroundService
+public sealed partial class AgentTurnWorker(IServiceScopeFactory scopes, ILogger<AgentTurnWorker> logger) : BackgroundService
 {
     private readonly SemaphoreSlim wake = new(0);
 
@@ -18,7 +18,7 @@ public sealed partial class VoiceAgentWorker(IServiceScopeFactory scopes, ILogge
             try
             {
                 using var scope = scopes.CreateScope();
-                var turns = scope.ServiceProvider.GetRequiredService<VoiceAgentTurns>();
+                var turns = scope.ServiceProvider.GetRequiredService<AgentTurns>();
                 if (await turns.RunNextAsync(scope.ServiceProvider.GetRequiredService<TextAgentService>(), stoppingToken))
                     continue;
             }
@@ -37,6 +37,6 @@ public sealed partial class VoiceAgentWorker(IServiceScopeFactory scopes, ILogge
         wake.Dispose();
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Voice agent worker interrupted ({ExceptionType}).")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Agent turn worker interrupted ({ExceptionType}).")]
     private static partial void LogFailure(ILogger logger, string exceptionType);
 }

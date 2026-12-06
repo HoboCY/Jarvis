@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
+  appendReplyFragment,
   ConversationSelectionOperationCoordinator,
   restoreSelectedConversation,
   startupConversationErrorMessage
@@ -232,4 +233,16 @@ test("startupConversationErrorMessage distinguishes configuration, auth, network
     startupConversationErrorMessage(undefined),
     "会话暂时不可用，请稍后重试。"
   );
+});
+
+test("reply fragments accumulate per reply and ignore voice turns and malformed payloads", () => {
+  const first = appendReplyFragment(undefined, { conversationId: "c", messageId: "m1", text: "你" });
+  const second = appendReplyFragment(first, { conversationId: "c", messageId: "m1", text: "好" });
+  assert.deepEqual(second, { conversationId: "c", messageId: "m1", text: "你好" });
+  assert.equal(appendReplyFragment(second, { conversationId: "c", messageId: "m1", text: "语音", voiceTurn: true }), second);
+  assert.equal(appendReplyFragment(second, { conversationId: "c", messageId: "m1" }), second);
+  assert.equal(appendReplyFragment(second, null), second);
+  assert.deepEqual(
+    appendReplyFragment(second, { conversationId: "c", messageId: "m2", text: "新" }),
+    { conversationId: "c", messageId: "m2", text: "新" });
 });

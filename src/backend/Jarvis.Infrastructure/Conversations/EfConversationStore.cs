@@ -521,7 +521,7 @@ public sealed class EfConversationStore(
             message.Sequence,
             message.StartedAtMs,
             message.CompletedAtMs,
-            VoiceAgentTurns.GetAcknowledgement(message));
+            AgentTurns.GetAcknowledgement(message));
     }
 
     private static TResult ReplayOrConflict<TResult, TResponse>(

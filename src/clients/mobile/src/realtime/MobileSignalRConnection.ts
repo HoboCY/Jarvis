@@ -17,11 +17,14 @@ export interface MobileSignalRFeed {
 
 export type MobileHubConnectionFactory = () => MobileHubConnection;
 
+export type MobileAssistantReplyUpdate = { conversationId: string; voiceTurn: boolean };
+
 /** Foreground-only SignalR bridge; HTTP/SQLite remains the recovery authority. */
 export class MobileSignalRConnection {
   private connection: MobileHubConnection | undefined;
   private connectPromise: Promise<void> | undefined;
   private recoveryPromise: Promise<void> = Promise.resolve();
+  private readonly replyListeners = new Set<(update: MobileAssistantReplyUpdate) => void>();
 
   public constructor(
     private baseUrl: string,
@@ -35,6 +38,14 @@ export class MobileSignalRConnection {
 
   public setBaseUrl(value: string): void {
     this.baseUrl = value;
+  }
+
+  /** Fires whenever a reply is written, including a background task result written back into an earlier reply. */
+  public onAssistantReplyUpdated(listener: (update: MobileAssistantReplyUpdate) => void): () => void {
+    this.replyListeners.add(listener);
+    return () => {
+      this.replyListeners.delete(listener);
+    };
   }
 
   public async connect(): Promise<void> {
@@ -59,6 +70,7 @@ export class MobileSignalRConnection {
     ]) {
       connection.on(eventType, value => this.accept(value));
     }
+    connection.on("message.assistant.created", value => this.acceptReplyUpdate(value));
     connection.onreconnected(() => {
       this.recoveryPromise = this.recoveryPromise
         .then(() => this.feed.refresh())
@@ -89,6 +101,18 @@ export class MobileSignalRConnection {
   public async whenIdle(): Promise<void> {
     await this.connectPromise?.catch(() => undefined);
     await this.recoveryPromise;
+  }
+
+  private acceptReplyUpdate(value: unknown): void {
+    try {
+      const payload = decodeSignalREventEnvelope(value).payload as { conversationId?: unknown; voiceTurn?: unknown } | null;
+      if (typeof payload?.conversationId === "string") {
+        const update = { conversationId: payload.conversationId, voiceTurn: payload.voiceTurn === true };
+        this.replyListeners.forEach(listener => listener(update));
+      }
+    } catch {
+      // Same as accept(): a missed push is recovered by the next HTTP read.
+    }
   }
 
   private accept(value: unknown): void {

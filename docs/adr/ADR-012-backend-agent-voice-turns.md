@@ -1,6 +1,6 @@
 # ADR-012　语音和文字共用后端 Agent
 
-已接受。本决策延续 [ADR-004 的 WebRTC 直连](./ADR-004-realtime-webrtc-client.md) 和 [ADR-005 的共享会话](./ADR-005-shared-conversation.md)，并将 [ADR-011 的 Agent 和工具插件](./ADR-011-maf-agent-harness-and-tool-plugins.md) 用于语音指令。
+已接受。本决策延续 [ADR-004 的 WebRTC 直连](./ADR-004-realtime-webrtc-client.md) 和 [ADR-005 的共享会话](./ADR-005-shared-conversation.md)，并将 [ADR-011 的 Agent 和工具插件](./ADR-011-maf-agent-harness-and-tool-plugins.md) 用于语音指令。后续演进见 [ADR-013 文字和语音的 Agent 轮次共用一个生命周期](./ADR-013-single-agent-turn-lifecycle.md)。
 
 ## 背景
 

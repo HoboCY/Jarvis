@@ -34,10 +34,12 @@ import {
 } from "./message-time.js";
 import { SettingsView, type SettingsTab, type ThemePreference } from "./SettingsView.js";
 import {
+  appendReplyFragment,
   ConversationSelectionOperationCoordinator,
   restoreSelectedConversation,
   startupConversationErrorMessage,
-  type ConversationSelectionSnapshot
+  type ConversationSelectionSnapshot,
+  type ReplyStream
 } from "./conversation-flow.js";
 import {
   canSendRealtimeText,
@@ -807,7 +809,9 @@ export function App() {
   const [mobilePairingActionKey, setMobilePairingActionKey] = useState<string | undefined>();
   const [creatingMobilePairing, setCreatingMobilePairing] = useState(false);
   const [textTurnInFlight, setTextTurnInFlight] = useState(false);
+  const textTurnInFlightRef = useRef(false);
   const [pendingTurn, setPendingTurn] = useState<{ conversationId: string; userMessageId: string; text: string; sentAtMs: number } | undefined>();
+  const [replyStream, setReplyStream] = useState<ReplyStream | undefined>();
   const [pendingNowMs, setPendingNowMs] = useState(() => Date.now());
   const [workspaceRoot, setWorkspaceRoot] = useState<string | undefined>();
   const [allowWriteFiles, setAllowWriteFiles] = useState(false);
@@ -982,11 +986,20 @@ export function App() {
           return;
         }
 
+        if (value && typeof value === "object" && (value as { type?: string }).type === "message.assistant.delta") {
+          setReplyStream(current => appendReplyFragment(current, (value as { payload?: unknown }).payload));
+          return;
+        }
+
         if (value && typeof value === "object" && (value as { type?: string }).type === "message.assistant.created") {
           const payload = (value as { payload?: { conversationId?: string; voiceTurn?: boolean } }).payload;
-          if (payload?.voiceTurn && payload.conversationId === conversationRef.current?.id && payload.conversationId) {
+          // A typed turn sent from this window refreshes when its request settles; refreshing earlier would show
+          // the message next to its own pending bubble. Every other reply update (voice turns, another device,
+          // a background task result written back into a reply) refreshes here.
+          if (payload?.conversationId && payload.conversationId === conversationRef.current?.id
+            && (payload.voiceTurn || !textTurnInFlightRef.current)) {
             const id = payload.conversationId;
-            void refreshVoiceConversation(id, conversationCoordinator.current!.capture(id));
+            void refreshActiveConversation(id, conversationCoordinator.current!.capture(id));
           }
           return;
         }
@@ -1188,7 +1201,7 @@ export function App() {
       expectedConversationId);
   }
 
-  async function refreshVoiceConversation(id: string, selection: ConversationSelectionSnapshot): Promise<void> {
+  async function refreshActiveConversation(id: string, selection: ConversationSelectionSnapshot): Promise<void> {
     const generation = ++voiceRefreshGeneration.current;
     try {
       const value = await window.jarvis.getConversation(id);
@@ -1599,7 +1612,7 @@ export function App() {
               });
             },
             get: turnId => window.jarvis.getVoiceTurn(conversationId, turnId),
-            changed: () => { if (ownsConversation()) void refreshVoiceConversation(conversationId, conversationSelection!); },
+            changed: () => { if (ownsConversation()) void refreshActiveConversation(conversationId, conversationSelection!); },
             error: message => { if (ownsConversation()) setError(message); }
           },
           markConnected: input => window.jarvis.realtimeConnected(input),
@@ -2182,6 +2195,7 @@ export function App() {
     }
     setError(undefined);
     setPendingNowMs(sentAtMs);
+    setReplyStream(undefined);
     setPendingTurn({
       conversationId: activeConversation.id,
       userMessageId: crypto.randomUUID(),
@@ -2189,6 +2203,7 @@ export function App() {
       sentAtMs
     });
     setTextTurnInFlight(true);
+    textTurnInFlightRef.current = true;
     scrollConversationToBottom();
     try {
       await window.jarvis.sendTextTurn({
@@ -2223,10 +2238,13 @@ export function App() {
           setDraft(current => (current.trim().length === 0 ? text : current));
         }
         setError(desktopActionMessage(reason));
+        // A failed turn stays in the conversation as a failed reply; show it instead of a silent gap.
+        void refreshActiveConversation(activeConversation.id, conversationSelection);
       }
     } finally {
       setPendingTurn(current => (current?.conversationId === activeConversation.id ? undefined : current));
       setTextTurnInFlight(false);
+      textTurnInFlightRef.current = false;
     }
   }
 
@@ -2817,14 +2835,18 @@ export function App() {
                               duration={`已耗时 ${formatElapsedSeconds(pendingTurn.sentAtMs, pendingNowMs)}`}
                               status="处理中…"
                             />
-                            <div className="message-thinking">
-                              <span className="thinking-dots" aria-hidden="true">
-                                <span />
-                                <span />
-                                <span />
-                              </span>
-                              <span>Jarvis 正在分析上下文并调用工具…</span>
-                            </div>
+                            {replyStream?.conversationId === pendingTurn.conversationId && replyStream.text ? (
+                              <MarkdownMessage content={replyStream.text} />
+                            ) : (
+                              <div className="message-thinking">
+                                <span className="thinking-dots" aria-hidden="true">
+                                  <span />
+                                  <span />
+                                  <span />
+                                </span>
+                                <span>Jarvis 正在分析上下文并调用工具…</span>
+                              </div>
+                            )}
                           </li>
                         </>
                       ) : null}
