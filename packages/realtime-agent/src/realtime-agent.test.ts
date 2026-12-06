@@ -601,3 +601,53 @@ test("interrupting a spoken conversational answer clears the rest of that answer
   assert.equal(keys.length, 2);
   assert.equal(voice.busy, false);
 });
+
+test("voiceInputConfig uses near-field noise reduction, Chinese transcription, and tuned server VAD", async () => {
+  const { voiceInputConfig } = await import("./index.js");
+  assert.deepEqual(voiceInputConfig, {
+    noiseReduction: { type: "near_field" },
+    transcription: { model: "gpt-4o-mini-transcribe", language: "zh" },
+    turnDetection: {
+      type: "server_vad",
+      createResponse: false,
+      interruptResponse: true,
+      threshold: 0.6,
+      prefixPaddingMs: 300,
+      silenceDurationMs: 1000
+    }
+  });
+});
+
+test("VoiceAgentSession ignores non-actionable noise transcripts and accepts valid short replies", async () => {
+  const { VoiceAgentSession } = await import("./index.js");
+  const submitted: string[] = [];
+  const sent: unknown[] = [];
+  const voice = new VoiceAgentSession("session", {
+    submit: async input => {
+      submitted.push(input.text);
+      return {
+        turnId: `00000000-0000-4000-8000-0000000000${submitted.length.toString().padStart(2, "0")}`,
+        status: "completed",
+        acknowledgement: "收到",
+        assistantText: "好的"
+      };
+    },
+    get: assert.fail,
+    changed: () => undefined,
+    error: assert.fail
+  }, event => sent.push(event), () => true);
+
+  for (const [index, noise] of ["Eh.", "Uh...", ".", "呃"].entries()) {
+    assert.equal(voice.onTranscript(`noise-${index}`, noise), false);
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(submitted, []);
+  assert.equal(sent.length, 0);
+
+  for (const [index, valid] of ["好", "嗯", "ok", "帮我看看新邮件"].entries()) {
+    assert.equal(voice.onTranscript(`valid-${index}`, valid), true);
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(submitted, ["好", "嗯", "ok", "帮我看看新邮件"]);
+  assert.equal(sent.length, 1);
+});

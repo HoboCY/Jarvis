@@ -2,9 +2,31 @@ import { RealtimeAgent, type RealtimeClientMessage } from "@openai/agents-realti
 import { z } from "zod";
 
 export const voiceInputConfig = {
-  transcription: { model: "gpt-4o-mini-transcribe" },
-  turnDetection: { type: "server_vad", createResponse: false, interruptResponse: true }
+  noiseReduction: { type: "near_field" },
+  transcription: { model: "gpt-4o-mini-transcribe", language: "zh" },
+  turnDetection: {
+    type: "server_vad",
+    createResponse: false,
+    interruptResponse: true,
+    threshold: 0.6,
+    prefixPaddingMs: 300,
+    silenceDurationMs: 1000
+  }
 } as const;
+
+const ignoredTranscriptFillers = /^(?:eh|uh+|um+|hm+|er|erm|ah+|ugh|mm+|呃+)$/iu;
+
+export function isIgnoredVoiceTranscript(transcript: string): boolean {
+  const trimmed = transcript.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const normalized = trimmed.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, "");
+  if (!normalized || !/[\p{L}\p{N}]/u.test(normalized)) {
+    return true;
+  }
+  return ignoredTranscriptFillers.test(normalized);
+}
 
 export function createVoicePlaybackAgent(voice: string) {
   return new RealtimeAgent({
@@ -59,19 +81,23 @@ export class VoiceAgentSession {
     return this.capturing || this.pending > this.delegated || !!this.speaking || this.speechQueue.length > 0;
   }
 
+  get isSpeaking(): boolean {
+    return !!this.speaking;
+  }
+
   setPlaybackPaused(paused: boolean): void {
     this.playbackPaused = paused;
     if (!paused) this.pump();
   }
 
-  onTranscript(itemId: string, transcript: string, sessionId = this.sessionId): void {
+  onTranscript(itemId: string, transcript: string, sessionId = this.sessionId): boolean {
     const text = transcript.trim();
     const identity = sessionId + "/" + itemId;
-    if (!this.current() || !itemId || this.seen.has(identity)) return;
+    if (!this.current() || !itemId || this.seen.has(identity)) return false;
     if (!this.capturingItem || this.capturingItem === itemId) this.capturing = false;
-    if (!text) {
+    if (isIgnoredVoiceTranscript(text)) {
       this.pump();
-      return;
+      return false;
     }
     this.seen.add(identity);
     this.pending++;
@@ -79,6 +105,7 @@ export class VoiceAgentSession {
     const admission = this.admissions.then(() => this.request(() => this.backend.submit(input)));
     this.admissions = admission.then(() => undefined, () => undefined);
     void this.follow(input, admission);
+    return true;
   }
 
   private async request(read: () => Promise<unknown>): Promise<VoiceTurnReceipt> {

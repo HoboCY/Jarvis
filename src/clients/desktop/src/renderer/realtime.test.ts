@@ -2695,3 +2695,691 @@ test("production microphone transcript goes to the backend once and playback tra
     await controller.disconnect();
   }
 });
+
+test("wake noise transcript like Eh. while user starts speaking keeps mic open and submits the real task", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const inputs: string[] = [];
+  let now = 1_000;
+  const controller = new DesktopRealtimeController(
+    "conversation-wake-eh-repro",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async input => {
+          inputs.push(input.text);
+          return {
+            turnId: "00000000-0000-4000-8000-000000000101",
+            status: "completed",
+            acknowledgement: "收到，我来处理。",
+            assistantText: "已为你查看。",
+            spokenText: "任务已完成，结果已发到当前对话。"
+          };
+        },
+        get: assert.fail,
+        changed: () => undefined,
+        error: assert.fail
+      }
+    },
+    () => undefined,
+    () => now,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000102",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+
+    now += 100;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "item-1" });
+    now += 200;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "item-1" });
+    now += 300;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "item-2" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item-1",
+      transcript: "Eh."
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, []);
+    assert.equal(session.transport.sentEvents.length, 0);
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+
+    now += 1_000;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "item-2" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item-2",
+      transcript: "帮我看看今天有没有新邮件"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, ["帮我看看今天有没有新邮件"]);
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+    assert.equal(session.transport.sentEvents.length, 1);
+    assert.match(JSON.stringify(session.transport.sentEvents[0]), /收到，我来处理。/);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("post-wake echo of 我在 within 1500ms is ignored without muting the mic", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const inputs: string[] = [];
+  let now = 5_000;
+  const controller = new DesktopRealtimeController(
+    "conversation-wake-echo",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async input => {
+          inputs.push(input.text);
+          return {
+            turnId: "00000000-0000-4000-8000-000000000103",
+            status: "completed",
+            acknowledgement: "收到",
+            assistantText: "好的"
+          };
+        },
+        get: assert.fail,
+        changed: () => undefined,
+        error: assert.fail
+      }
+    },
+    () => undefined,
+    () => now,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000104",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    now += 200;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "echo-item" });
+    now += 300;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "echo-item" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "echo-item",
+      transcript: "我在。"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, []);
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+
+    now += 2_000;
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "real-item" });
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "real-item" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "real-item",
+      transcript: "打开设置"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, ["打开设置"]);
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("overlapping valid speech keeps mic awake until the newer speech item finishes", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const inputs: string[] = [];
+  const controller = new DesktopRealtimeController(
+    "conversation-overlapping-speech",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async input => {
+          inputs.push(input.text);
+          return {
+            turnId: `00000000-0000-4000-8000-00000000020${inputs.length}`,
+            status: "completed",
+            acknowledgement: "收到",
+            assistantText: "好的"
+          };
+        },
+        get: assert.fail,
+        changed: () => undefined,
+        error: assert.fail
+      }
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000105",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "item-1" });
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "item-1" });
+    session.transport.emit("*", { type: "input_audio_buffer.speech_started", item_id: "item-2" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item-1",
+      transcript: "帮我看看"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, ["帮我看看"]);
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+
+    session.transport.emit("*", { type: "input_audio_buffer.speech_stopped", item_id: "item-2" });
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item-2",
+      transcript: "今天的未读邮件"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(inputs, ["帮我看看", "今天的未读邮件"]);
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("empty transcript while awake does not mute the microphone", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-empty-transcript-awake",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: () => assert.fail(),
+        get: () => assert.fail(),
+        changed: () => undefined,
+        error: () => assert.fail()
+      }
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000106",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "empty-item",
+      transcript: ""
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("queued playback stays paused while wake acknowledgement and awake listening are active", async () => {
+  const session = new FakeSession();
+  const { stream } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  let resolveAck: (() => void) | undefined;
+  let resolveGetCalled: (() => void) | undefined;
+  const getCalled = new Promise<void>(resolve => {
+    resolveGetCalled = resolve;
+  });
+  let resolveDelayedGet: ((value: unknown) => void) | undefined;
+  let turnCount = 0;
+  const controller = new DesktopRealtimeController(
+    "conversation-playback-paused-on-wake",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async () => {
+          turnCount++;
+          if (turnCount === 1) {
+            return {
+              turnId: "00000000-0000-4000-8000-000000000301",
+              status: "accepted",
+              acknowledgement: "收到",
+              assistantText: null
+            };
+          }
+          return {
+            turnId: "00000000-0000-4000-8000-000000000302",
+            status: "completed",
+            acknowledgement: "收到第二轮",
+            assistantText: "第二轮结果",
+            spokenText: "第二轮已完成"
+          };
+        },
+        get: () => {
+          resolveGetCalled?.();
+          return new Promise(resolve => {
+            resolveDelayedGet = resolve;
+          });
+        },
+        changed: () => undefined,
+        error: assert.fail
+      }
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer({
+    play: () => new Promise<void>(resolve => {
+      resolveAck = resolve;
+    })
+  });
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000107",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    resolveAck?.();
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "turn-1",
+      transcript: "帮我查一下"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(session.transport.sentEvents.length, 1);
+    const first = session.transport.sentEvents[0] as { response: { metadata: { jarvis_playback: string } } };
+    session.transport.emit("*", { type: "response.created", response: { id: "ack-1", metadata: first.response.metadata } });
+    session.transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "ack-1" });
+
+    wakeWord.detect();
+    await getCalled;
+    resolveDelayedGet?.({
+      turnId: "00000000-0000-4000-8000-000000000301",
+      status: "completed",
+      acknowledgement: "收到",
+      assistantText: "第一轮结果",
+      spokenText: "第一轮已完成"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(session.transport.sentEvents.length, 1);
+
+    resolveAck?.();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(session.transport.sentEvents.length, 1);
+
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "turn-2",
+      transcript: "继续"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(session.transport.sentEvents.length, 2);
+    assert.match(JSON.stringify(session.transport.sentEvents[1]), /第一轮已完成/);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("realtime wake acknowledgement plays 我在 out-of-band and opens mic after output_audio_buffer.stopped and settle delay", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-realtime-wake-ack",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer(
+    controller.createRealtimeWakeAcknowledgementPlayer({ timeoutMs: 500, postSpeechDelayMs: 30 })
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000401",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+    assert.equal(session.transport.sentEvents.length, 1);
+
+    const ackEvent = session.transport.sentEvents[0] as {
+      type: string;
+      event_id: string;
+      response: {
+        conversation: string;
+        output_modalities: string[];
+        tools: unknown[];
+        tool_choice: string;
+        metadata: { jarvis_wake_ack: string };
+        input: Array<{ content: Array<{ text: string }> }>;
+      };
+    };
+    assert.equal(ackEvent.type, "response.create");
+    assert.equal(ackEvent.response.conversation, "none");
+    assert.deepEqual(ackEvent.response.output_modalities, ["audio"]);
+    assert.deepEqual(ackEvent.response.tools, []);
+    assert.equal(ackEvent.response.tool_choice, "none");
+    assert.equal(ackEvent.response.metadata.jarvis_wake_ack, ackEvent.event_id);
+    assert.equal(ackEvent.response.input[0]?.content[0]?.text, "我在");
+
+    session.transport.emit("*", {
+      type: "response.created",
+      response: { id: "wake-ack-resp-1", metadata: ackEvent.response.metadata }
+    });
+    session.transport.emit("*", {
+      type: "output_audio_buffer.stopped",
+      response_id: "wake-ack-resp-1"
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("realtime wake acknowledgement error does not degrade session and still opens mic", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const statuses: string[] = [];
+  const controller = new DesktopRealtimeController(
+    "conversation-realtime-wake-ack-error",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined
+    },
+    status => statuses.push(status),
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer(
+    controller.createRealtimeWakeAcknowledgementPlayer({ timeoutMs: 500, postSpeechDelayMs: 0 })
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000402",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    const ackEvent = session.transport.sentEvents[0] as { event_id: string };
+    session.transport.emit("error", { error: { event_id: ackEvent.event_id, message: "transient" } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.equal(controller.status, "connected");
+    assert.equal(statuses.includes("degraded"), false);
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("realtime wake acknowledgement interrupts active voiceTurns playback before sending 我在", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-realtime-wake-ack-pre-interrupt",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined,
+      voiceTurns: {
+        submit: async () => ({
+          turnId: "00000000-0000-4000-8000-000000000403",
+          status: "completed",
+          acknowledgement: "收到，我来处理。",
+          assistantText: "好的",
+          spokenText: "任务已完成"
+        }),
+        get: () => assert.fail(),
+        changed: () => undefined,
+        error: () => assert.fail()
+      }
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer(
+    controller.createRealtimeWakeAcknowledgementPlayer({ timeoutMs: 500, postSpeechDelayMs: 0 })
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000404",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    session.transport.emit("*", {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "prior-turn",
+      transcript: "查一下"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(session.transport.sentEvents.length, 1);
+
+    wakeWord.detect();
+    assert.equal(session.calls.includes("interrupt"), true);
+    assert.equal(session.transport.sentEvents.length, 2);
+    const ackEvent = session.transport.sentEvents[1] as { event_id: string; response: { metadata: { jarvis_wake_ack: string } } };
+    assert.equal(ackEvent.response.metadata.jarvis_wake_ack, ackEvent.event_id);
+
+    session.transport.emit("*", {
+      type: "response.created",
+      response: { id: "wake-ack-resp-2", metadata: ackEvent.response.metadata }
+    });
+    session.transport.emit("*", {
+      type: "output_audio_buffer.stopped",
+      response_id: "wake-ack-resp-2"
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("realtime wake acknowledgement cancels cleanly when interrupted mid-playback", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-realtime-wake-ack-cancel",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer(
+    controller.createRealtimeWakeAcknowledgementPlayer({ timeoutMs: 500, postSpeechDelayMs: 0 })
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000405",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    const ackEvent = session.transport.sentEvents[0] as { response: { metadata: { jarvis_wake_ack: string } } };
+    session.transport.emit("*", {
+      type: "response.created",
+      response: { id: "wake-ack-resp-3", metadata: ackEvent.response.metadata }
+    });
+
+    controller.interrupt();
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.equal(session.calls.includes("interrupt"), true);
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+  } finally {
+    await controller.disconnect();
+  }
+});
+
+test("realtime wake acknowledgement resolves after timeoutMs if output_audio_buffer.stopped never arrives", async () => {
+  const session = new FakeSession();
+  const { stream, track } = fakeMediaStream();
+  const wakeWord = fakeWakeWordDetector();
+  const controller = new DesktopRealtimeController(
+    "conversation-realtime-wake-ack-timeout",
+    {
+      markConnected: async () => undefined,
+      markEnded: async () => undefined,
+      ingest: async () => undefined
+    },
+    () => undefined,
+    undefined,
+    () => session as unknown as RealtimeSession,
+    () => new FakeTransport() as never
+  );
+  controller.setWakeAcknowledgementPlayer(
+    controller.createRealtimeWakeAcknowledgementPlayer({ timeoutMs: 25, postSpeechDelayMs: 0 })
+  );
+  controller.setWakeWordDetector(wakeWord.detector);
+
+  try {
+    await controller.connect({
+      realtimeSessionId: "00000000-0000-4000-8000-000000000406",
+      clientSecret: "ek_scripted",
+      model: "model",
+      voice: "voice",
+      instructions: "context",
+      mediaStream: stream
+    });
+
+    wakeWord.detect();
+    assert.equal(controller.wakeState, "standby");
+    assert.equal(track.enabled, false);
+
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(controller.wakeState, "awake");
+    assert.equal(track.enabled, true);
+  } finally {
+    await controller.disconnect();
+  }
+});

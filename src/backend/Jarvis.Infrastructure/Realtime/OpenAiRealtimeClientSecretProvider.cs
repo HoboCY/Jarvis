@@ -32,8 +32,9 @@ public sealed class OpenAiRealtimeClientSecretProvider(
                 "none",
                 new AudioOptions(
                     new InputAudioOptions(
-                        new TranscriptionOptions("gpt-4o-mini-transcribe"),
-                        new TurnDetectionOptions("server_vad", false, true)),
+                        new NoiseReductionOptions("near_field"),
+                        new TranscriptionOptions("gpt-4o-mini-transcribe", "zh"),
+                        new TurnDetectionOptions("server_vad", false, true, 0.6, 300, 1000)),
                     new OutputAudioOptions(voice)),
                 new TracingOptions(
                     "jarvis-realtime",
@@ -142,16 +143,24 @@ public sealed class OpenAiRealtimeClientSecretProvider(
         [property: JsonPropertyName("output")] OutputAudioOptions Output);
 
     private sealed record InputAudioOptions(
+        [property: JsonPropertyName("noise_reduction")] NoiseReductionOptions NoiseReduction,
         [property: JsonPropertyName("transcription")] TranscriptionOptions Transcription,
         [property: JsonPropertyName("turn_detection")] TurnDetectionOptions TurnDetection);
 
+    private sealed record NoiseReductionOptions(
+        [property: JsonPropertyName("type")] string Type);
+
     private sealed record TranscriptionOptions(
-        [property: JsonPropertyName("model")] string Model);
+        [property: JsonPropertyName("model")] string Model,
+        [property: JsonPropertyName("language")] string Language);
 
     private sealed record TurnDetectionOptions(
         [property: JsonPropertyName("type")] string Type,
         [property: JsonPropertyName("create_response")] bool CreateResponse,
-        [property: JsonPropertyName("interrupt_response")] bool InterruptResponse);
+        [property: JsonPropertyName("interrupt_response")] bool InterruptResponse,
+        [property: JsonPropertyName("threshold")] double Threshold,
+        [property: JsonPropertyName("prefix_padding_ms")] int PrefixPaddingMs,
+        [property: JsonPropertyName("silence_duration_ms")] int SilenceDurationMs);
 
     private sealed record OutputAudioOptions(
         [property: JsonPropertyName("voice")] string Voice);

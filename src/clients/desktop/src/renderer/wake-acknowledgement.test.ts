@@ -68,12 +68,37 @@ test("browser wake acknowledgement cancels speech when completion exceeds its bo
   const player = createBrowserWakeAcknowledgementPlayer(
     speechSynthesis,
     () => ({ onend: null, onerror: null } as unknown as SpeechSynthesisUtterance),
-    1
+    1,
+    0
   );
 
   await player.play();
 
   assert.equal(cancelCalls, 1);
+});
+
+test("browser wake acknowledgement waits for postSpeechDelayMs after timeout before resolving", async () => {
+  let cancelCalls = 0;
+  const speechSynthesis = {
+    speak: () => undefined,
+    cancel: () => { cancelCalls++; }
+  } as unknown as SpeechSynthesis;
+  const player = createBrowserWakeAcknowledgementPlayer(
+    speechSynthesis,
+    () => ({ onend: null, onerror: null } as unknown as SpeechSynthesisUtterance),
+    1,
+    40
+  );
+
+  let settled = false;
+  const playback = player.play().then(() => {
+    settled = true;
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(cancelCalls, 1);
+  assert.equal(settled, false);
+  await playback;
+  assert.equal(settled, true);
 });
 
 test("browser wake acknowledgement can cancel pending speech immediately", async () => {
@@ -92,5 +117,54 @@ test("browser wake acknowledgement can cancel pending speech immediately", async
   player.cancel?.();
   await playback;
 
+  assert.equal(cancelCalls, 1);
+});
+
+test("browser wake acknowledgement waits for postSpeechDelayMs after onend before resolving", async () => {
+  let spoken: SpeechSynthesisUtterance | undefined;
+  const speechSynthesis = {
+    speak: (utterance: SpeechSynthesisUtterance) => {
+      spoken = utterance;
+    },
+    cancel: () => undefined
+  } as unknown as SpeechSynthesis;
+  const player = createBrowserWakeAcknowledgementPlayer(
+    speechSynthesis,
+    () => ({ onend: null, onerror: null } as unknown as SpeechSynthesisUtterance),
+    500,
+    40
+  );
+
+  let settled = false;
+  const playback = player.play().then(() => {
+    settled = true;
+  });
+  spoken?.onend?.(undefined as never);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(settled, false);
+  await playback;
+  assert.equal(settled, true);
+});
+
+test("browser wake acknowledgement cancel during postSpeechDelayMs resolves immediately", async () => {
+  let spoken: SpeechSynthesisUtterance | undefined;
+  let cancelCalls = 0;
+  const speechSynthesis = {
+    speak: (utterance: SpeechSynthesisUtterance) => {
+      spoken = utterance;
+    },
+    cancel: () => { cancelCalls++; }
+  } as unknown as SpeechSynthesis;
+  const player = createBrowserWakeAcknowledgementPlayer(
+    speechSynthesis,
+    () => ({ onend: null, onerror: null } as unknown as SpeechSynthesisUtterance),
+    500,
+    1_000
+  );
+
+  const playback = player.play();
+  spoken?.onend?.(undefined as never);
+  player.cancel?.();
+  await playback;
   assert.equal(cancelCalls, 1);
 });

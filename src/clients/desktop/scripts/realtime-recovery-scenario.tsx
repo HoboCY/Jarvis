@@ -420,7 +420,8 @@ function createPersistenceRecoveryHarness(): PersistenceRecoveryHarness {
           onend: null,
           onerror: null
         } as unknown as SpeechSynthesisUtterance),
-        100
+        100,
+        0
       ));
       controller.setWakeWordDetector(wakeWord.detector, nextWakeState => {
         wakeState = nextWakeState;

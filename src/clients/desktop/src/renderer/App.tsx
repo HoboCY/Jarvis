@@ -1734,7 +1734,11 @@ export function App() {
         } : undefined
       );
       statusController.current = nextController;
-      nextController.setWakeAcknowledgementPlayer(createBrowserWakeAcknowledgementPlayer());
+      nextController.setWakeAcknowledgementPlayer(
+        window.jarvisPhase9b
+          ? createBrowserWakeAcknowledgementPlayer()
+          : nextController.createRealtimeWakeAcknowledgementPlayer()
+      );
       nextController.setWakeWordDetector(wakeWordDetector, nextWakeState => {
         if (!ownsConversation()) {
           return;

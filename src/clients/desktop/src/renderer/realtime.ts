@@ -18,6 +18,7 @@ import {
   type RealtimeTransportLayer
 } from "@openai/agents-realtime";
 import type { WakeWordDetector } from "./wake-word.js";
+import { wakeAcknowledgementText } from "./wake-acknowledgement.js";
 import { classifyDelegateResponse, projectPhase9bRealtimeConnection, type DelegateObservation } from "./phase9b-realtime-observation.js";
 
 export interface DesktopRealtimeBackend {
@@ -216,6 +217,28 @@ type PendingSessionEndOperation = {
 type ConfirmedRealtimeSession = PreparedRealtimeSession;
 
 const actualSessionIdTimeoutMs = 500;
+const wakeAcknowledgementEchoWindowMs = 1_500;
+const wakeAcknowledgementEchoPattern = /^[\s\p{P}\p{S}]*(?:我在|在)[\s\p{P}\p{S}]*$/u;
+const realtimeWakeAcknowledgementTimeoutMs = 3_000;
+const realtimeWakeAcknowledgementPostSpeechDelayMs = 250;
+
+function errorEventId(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  const direct = (error as { event_id?: unknown }).event_id;
+  if (typeof direct === "string" && direct) {
+    return direct;
+  }
+  const nested = (error as { error?: unknown }).error;
+  if (typeof nested === "object" && nested !== null) {
+    const nestedId = (nested as { event_id?: unknown }).event_id;
+    if (typeof nestedId === "string" && nestedId) {
+      return nestedId;
+    }
+  }
+  return undefined;
+}
 
 export class DesktopRealtimeController {
   private session: RealtimeSession | undefined;
@@ -254,6 +277,14 @@ export class DesktopRealtimeController {
   private wakeAcknowledgementPlayer: DesktopRealtimeWakeAcknowledgementPlayer | undefined;
   private wakeAcknowledgementGeneration = 0;
   private pendingWakeAcknowledgementGeneration: number | undefined;
+  private activeWakeAcknowledgementEventId: string | undefined;
+  private onRealtimeWakeAckEvent: ((event: Record<string, unknown>) => void) | undefined;
+  private activeSpeechItemId: string | undefined;
+  private userSpeaking = false;
+  private pendingMuteAfterSpeech = false;
+  private wakeOpenedAtMs: number | undefined;
+  private readonly speechStartedAtByItem = new Map<string, number>();
+  private rotationPlaybackPaused = false;
   private realtimeMediaStream: MediaStream | undefined;
   private onWakeStateChange: ((state: DesktopRealtimeWakeState) => void) | undefined;
   private rotationProvider: (() => Promise<{
@@ -307,6 +338,132 @@ export class DesktopRealtimeController {
     player?: DesktopRealtimeWakeAcknowledgementPlayer
   ): void {
     this.wakeAcknowledgementPlayer = player;
+  }
+
+  public createRealtimeWakeAcknowledgementPlayer(
+    options: { timeoutMs?: number; postSpeechDelayMs?: number } = {}
+  ): DesktopRealtimeWakeAcknowledgementPlayer {
+    const timeoutMs = options.timeoutMs ?? realtimeWakeAcknowledgementTimeoutMs;
+    const postSpeechDelayMs = options.postSpeechDelayMs ?? realtimeWakeAcknowledgementPostSpeechDelayMs;
+    let cancelActive: (() => void) | undefined;
+
+    return {
+      play: () => {
+        const session = this.session;
+        if (!session || this.statusValue !== "connected") {
+          return Promise.resolve();
+        }
+        if (this.voiceTurns?.isSpeaking) {
+          try {
+            session.interrupt();
+          } catch {
+            // A failed pre-interrupt must not strand the wake acknowledgement.
+          }
+        }
+
+        const key = `jarvis-wake-ack-${crypto.randomUUID()}`;
+        this.activeWakeAcknowledgementEventId = key;
+
+        return new Promise<void>(resolve => {
+          let settled = false;
+          let responseId: string | undefined;
+          let postSpeechTimer: ReturnType<typeof setTimeout> | undefined;
+
+          const finish = (): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            cancelActive = undefined;
+            clearTimeout(timeout);
+            if (postSpeechTimer !== undefined) {
+              clearTimeout(postSpeechTimer);
+              postSpeechTimer = undefined;
+            }
+            if (this.activeWakeAcknowledgementEventId === key) {
+              this.activeWakeAcknowledgementEventId = undefined;
+            }
+            if (this.onRealtimeWakeAckEvent === onEvent) {
+              this.onRealtimeWakeAckEvent = undefined;
+            }
+            resolve();
+          };
+
+          const schedulePostSpeechFinish = (): void => {
+            clearTimeout(timeout);
+            if (postSpeechDelayMs > 0) {
+              postSpeechTimer ??= setTimeout(finish, postSpeechDelayMs);
+            } else {
+              finish();
+            }
+          };
+
+          const onEvent = (event: Record<string, unknown>): void => {
+            if (event.type === "error" && errorEventId(event.error) === key) {
+              finish();
+              return;
+            }
+            const response = typeof event.response === "object" && event.response !== null
+              ? (event.response as { id?: unknown; status?: unknown; metadata?: Record<string, unknown> | null })
+              : undefined;
+            if (event.type === "response.created" && response?.metadata?.jarvis_wake_ack === key && typeof response.id === "string") {
+              responseId = response.id;
+            }
+            const stopped = event.type === "output_audio_buffer.stopped" || event.type === "output_audio_buffer.cleared";
+            const id = typeof response?.id === "string"
+              ? response.id
+              : typeof event.response_id === "string"
+                ? event.response_id
+                : undefined;
+            if (!responseId || (id ? id !== responseId : !stopped)) {
+              return;
+            }
+            if (stopped) {
+              schedulePostSpeechFinish();
+            } else if (event.type === "response.done" && response?.status !== "completed") {
+              finish();
+            }
+          };
+
+          const timeout = setTimeout(() => {
+            finish();
+          }, Math.max(1, timeoutMs));
+
+          cancelActive = () => {
+            if (!settled && responseId && this.session === session) {
+              try {
+                session.interrupt();
+              } catch {
+                // A failed cancellation must not strand the wake turn.
+              }
+            }
+            finish();
+          };
+
+          this.onRealtimeWakeAckEvent = onEvent;
+          try {
+            session.transport.sendEvent({
+              type: "response.create",
+              event_id: key,
+              response: {
+                conversation: "none",
+                output_modalities: ["audio"],
+                tools: [],
+                tool_choice: "none",
+                metadata: { jarvis_wake_ack: key },
+                instructions: `逐字朗读输入文本。只读出“${wakeAcknowledgementText}”，不要添加任何其他内容。`,
+                input: [{ type: "message", role: "user", content: [{ type: "input_text", text: wakeAcknowledgementText }] }]
+              }
+            });
+          } catch {
+            finish();
+          }
+        });
+      },
+      cancel: () => {
+        cancelActive?.();
+      }
+    };
   }
 
   public get persistenceRetryReason(): DesktopRealtimePersistenceRetryReason | undefined {
@@ -561,10 +718,18 @@ export class DesktopRealtimeController {
     this.sessionId = prepared.sessionId;
     this.externalSessionId = prepared.externalSessionId;
     this.activeWakeResponseId = undefined;
+    this.activeWakeAcknowledgementEventId = undefined;
+    this.onRealtimeWakeAckEvent = undefined;
+    this.activeSpeechItemId = undefined;
+    this.userSpeaking = false;
+    this.pendingMuteAfterSpeech = false;
+    this.wakeOpenedAtMs = undefined;
+    this.speechStartedAtByItem.clear();
     this.textByItem.clear();
     this.modalityByItem.clear();
     this.rotation.connected(this.now());
     this.setWakeState("standby");
+    this.syncVoicePlaybackPaused();
     if (this.realtimeMediaStream) {
       this.setMediaStreamEnabled(this.realtimeMediaStream, false);
       prepared.session.mute(true);
@@ -644,7 +809,10 @@ export class DesktopRealtimeController {
     }
 
     if (muted) {
+      this.pendingMuteAfterSpeech = false;
+      this.wakeOpenedAtMs = undefined;
       this.setWakeState("standby");
+      this.syncVoicePlaybackPaused();
       this.setMediaStreamEnabled(this.realtimeMediaStream, false);
       this.session?.mute(true);
       return;
@@ -673,6 +841,8 @@ export class DesktopRealtimeController {
     const generation = this.connectionGeneration;
     const acknowledgementGeneration = ++this.wakeAcknowledgementGeneration;
     this.pendingWakeAcknowledgementGeneration = acknowledgementGeneration;
+    this.pendingMuteAfterSpeech = false;
+    this.syncVoicePlaybackPaused();
     this.setMediaStreamEnabled(this.realtimeMediaStream, false);
     session.mute(true);
 
@@ -879,6 +1049,12 @@ export class DesktopRealtimeController {
       }
     });
     session.transport.on("error", event => {
+      if (isCurrent()
+        && this.activeWakeAcknowledgementEventId
+        && errorEventId(event.error) === this.activeWakeAcknowledgementEventId) {
+        this.onRealtimeWakeAckEvent?.({ type: "error", error: event.error });
+        return;
+      }
       if (isCurrent() && this.statusValue === "connected") {
         this.failClosedAudio(session);
         const droppedSessionId = boundSessionId;
@@ -902,35 +1078,86 @@ export class DesktopRealtimeController {
         return;
       }
 
+      this.onRealtimeWakeAckEvent?.(event as Record<string, unknown>);
       if (turns) {
         turns.onPlaybackEvent(event);
       }
       if (event.type === "input_audio_buffer.speech_started") {
+        const itemId = typeof event.item_id === "string" && event.item_id ? event.item_id : undefined;
+        this.userSpeaking = true;
+        if (itemId) {
+          this.activeSpeechItemId = itemId;
+          this.speechStartedAtByItem.set(itemId, this.now());
+          if (this.speechStartedAtByItem.size > 32) {
+            const oldest = this.speechStartedAtByItem.keys().next().value;
+            if (oldest !== undefined) {
+              this.speechStartedAtByItem.delete(oldest);
+            }
+          }
+        }
         this.rotation.setUserSpeaking(true, this.now());
       }
 
       if (event.type === "input_audio_buffer.speech_stopped") {
-        this.rotation.setUserSpeaking(false, this.now());
+        const itemId = typeof event.item_id === "string" && event.item_id ? event.item_id : undefined;
+        if (!itemId || !this.activeSpeechItemId || this.activeSpeechItemId === itemId) {
+          this.userSpeaking = false;
+          this.activeSpeechItemId = undefined;
+          this.rotation.setUserSpeaking(false, this.now());
+        }
+      }
+
+      if (event.type === "conversation.item.input_audio_transcription.failed") {
+        const itemId = typeof event.item_id === "string" && event.item_id ? event.item_id : undefined;
+        if (itemId) {
+          this.speechStartedAtByItem.delete(itemId);
+        }
+        if (!itemId || !this.activeSpeechItemId || this.activeSpeechItemId === itemId) {
+          this.userSpeaking = false;
+          this.activeSpeechItemId = undefined;
+          this.rotation.setUserSpeaking(false, this.now());
+        }
+        if (turns && this.wakeStateValue === "awake" && this.pendingMuteAfterSpeech && !this.userSpeaking) {
+          this.setMicrophoneMuted(true);
+        }
       }
 
       if (event.type === "conversation.item.input_audio_transcription.completed") {
-        if (turns) {
+        const itemId = typeof event.item_id === "string" ? event.item_id : "";
+        const transcript = typeof event.transcript === "string" ? event.transcript : "";
+        const startedAtMs = itemId ? this.speechStartedAtByItem.get(itemId) : undefined;
+        if (itemId) {
+          this.speechStartedAtByItem.delete(itemId);
+        }
+        if (!itemId || !this.activeSpeechItemId || this.activeSpeechItemId === itemId) {
+          this.userSpeaking = false;
+          this.activeSpeechItemId = undefined;
           this.rotation.setUserSpeaking(false, this.now());
-          if (this.wakeStateValue === "awake") this.setMicrophoneMuted(true);
-          turns.onTranscript(event.item_id, event.transcript, boundSessionId);
+        }
+        if (turns) {
+          const ignoredWakeEcho = this.isWakeAcknowledgementEcho(transcript, startedAtMs);
+          const accepted = ignoredWakeEcho
+            ? (turns.onTranscript(itemId, "", boundSessionId), false)
+            : turns.onTranscript(itemId, transcript, boundSessionId);
+          if (this.wakeStateValue === "awake" && (accepted || this.pendingMuteAfterSpeech)) {
+            if (this.userSpeaking) {
+              this.pendingMuteAfterSpeech = true;
+            } else {
+              this.setMicrophoneMuted(true);
+            }
+          }
           return;
         }
         this.queuePersist({
           version: 1,
           eventId: crypto.randomUUID(),
-          externalItemId: event.item_id,
+          externalItemId: itemId,
           realtimeSessionId: boundSessionId,
           role: "user",
           modality: "voice",
           status: "completed",
-          text: event.transcript
+          text: transcript
         });
-        this.rotation.setUserSpeaking(false, this.now());
       }
     });
     session.transport.on("audio_transcript_delta", event => {
@@ -1112,7 +1339,15 @@ export class DesktopRealtimeController {
   ): void {
     this.cancelWakeAcknowledgement();
     this.activeWakeResponseId = undefined;
+    this.activeWakeAcknowledgementEventId = undefined;
+    this.onRealtimeWakeAckEvent = undefined;
+    this.activeSpeechItemId = undefined;
+    this.userSpeaking = false;
+    this.pendingMuteAfterSpeech = false;
+    this.wakeOpenedAtMs = undefined;
+    this.speechStartedAtByItem.clear();
     this.setWakeState(nextWakeState);
+    this.syncVoicePlaybackPaused();
     if (!this.realtimeMediaStream) {
       return;
     }
@@ -1135,7 +1370,12 @@ export class DesktopRealtimeController {
 
     this.pendingWakeAcknowledgementGeneration = undefined;
     this.activeWakeResponseId = undefined;
+    this.activeSpeechItemId = undefined;
+    this.userSpeaking = false;
+    this.pendingMuteAfterSpeech = false;
+    this.wakeOpenedAtMs = this.now();
     this.setWakeState("awake");
+    this.syncVoicePlaybackPaused();
     this.setMediaStreamEnabled(this.realtimeMediaStream, true);
     session.mute(false);
   }
@@ -1147,11 +1387,28 @@ export class DesktopRealtimeController {
 
     this.pendingWakeAcknowledgementGeneration = undefined;
     this.wakeAcknowledgementGeneration++;
+    this.syncVoicePlaybackPaused();
     try {
       this.wakeAcknowledgementPlayer?.cancel?.();
     } catch {
       // A failed local cancellation must not reopen the microphone.
     }
+  }
+
+  private syncVoicePlaybackPaused(): void {
+    this.voiceTurns?.setPlaybackPaused(
+      this.rotationPlaybackPaused
+      || this.pendingWakeAcknowledgementGeneration !== undefined
+      || this.wakeStateValue === "awake"
+    );
+  }
+
+  private isWakeAcknowledgementEcho(transcript: string, startedAtMs: number | undefined): boolean {
+    if (this.wakeOpenedAtMs === undefined || !wakeAcknowledgementEchoPattern.test(transcript)) {
+      return false;
+    }
+    const elapsed = (startedAtMs ?? this.now()) - this.wakeOpenedAtMs;
+    return elapsed <= wakeAcknowledgementEchoWindowMs;
   }
 
   private setWakeState(state: DesktopRealtimeWakeState): void {
@@ -1368,12 +1625,13 @@ export class DesktopRealtimeController {
     }
 
     if (this.rotationProvider) {
-      const turns = this.voiceTurns;
-      turns?.setPlaybackPaused(true);
+      this.rotationPlaybackPaused = true;
+      this.syncVoicePlaybackPaused();
       try {
         await this.rotate(lifecycleGeneration);
       } finally {
-        turns?.setPlaybackPaused(false);
+        this.rotationPlaybackPaused = false;
+        this.syncVoicePlaybackPaused();
       }
     } else {
       this.onStatus(this.statusValue, "Realtime session is ready for idle rotation.");
