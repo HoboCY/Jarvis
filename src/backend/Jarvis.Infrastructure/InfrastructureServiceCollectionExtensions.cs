@@ -7,6 +7,7 @@ using Jarvis.Application.Memory;
 using Jarvis.Application.Mobile;
 using Jarvis.Application.Notifications;
 using Jarvis.Application.Realtime;
+using Jarvis.Application.Reminders;
 using Jarvis.Application.Responses;
 using Jarvis.Application.Tasks;
 using Jarvis.Infrastructure.Agent;
@@ -18,6 +19,7 @@ using Jarvis.Infrastructure.Idempotency;
 using Jarvis.Infrastructure.Outbox;
 using Jarvis.Infrastructure.Notifications;
 using Jarvis.Infrastructure.Realtime;
+using Jarvis.Infrastructure.Reminders;
 using Jarvis.Infrastructure.Tasks;
 using Jarvis.Infrastructure.Devices;
 using Jarvis.Infrastructure.Memory;
@@ -252,10 +254,18 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IEmailImportanceClassifier, LlmEmailImportanceClassifier>();
         services.AddScoped<EmailMonitorService>();
         services.AddHostedService<EmailMonitorHostedService>();
+        services.AddOptions<ReminderWorkerOptions>()
+            .Bind(configuration.GetSection(ReminderWorkerOptions.SectionName))
+            .Validate(options => options.PollingIntervalMs is >= 100 and <= 3_600_000, "ReminderWorker:PollingIntervalMs must be between 100 and 3600000.")
+            .ValidateOnStart();
+        services.AddScoped<IReminderStore, EfReminderStore>();
+        services.AddScoped<ReminderService>();
+        services.AddHostedService<ReminderHostedService>();
         services.AddSingleton<ITextAgentChatClientFactory, ConfiguredChatClientFactory>();
         services.AddScoped<IAgentToolPlugin, TaskToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, MemoryToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, EmailTriageToolPlugin>();
+        services.AddScoped<IAgentToolPlugin, ReminderToolsPlugin>();
         services.AddScoped<ITextAgentRuntime, JarvisAgentHarness>();
         services.AddScoped<AgentTurns>();
         services.AddScoped<IAgentTurns>(sp => sp.GetRequiredService<AgentTurns>());

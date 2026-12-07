@@ -80,6 +80,7 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
             ["ResponsesWorker:Enabled"] = "false",
             ["SummaryWorker:Enabled"] = "false",
             ["EmailMonitor:Enabled"] = "false",
+            ["ReminderWorker:Enabled"] = "false",
             ["SummaryWorker:MinimumMessageCount"] = "1",
             ["FakeWorker:DelayMs"] = "0",
             ["FakeWorker:LeaseRenewalIntervalMs"] = "10",

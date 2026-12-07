@@ -1,6 +1,7 @@
 using Jarvis.Application.Conversations;
 using Jarvis.Application.Memory;
 using Jarvis.Application.Realtime;
+using Jarvis.Application.Reminders;
 using Jarvis.Domain.Conversations;
 using Jarvis.Domain.Notifications;
 using Jarvis.Infrastructure.Data;
@@ -9,7 +10,10 @@ using DomainTaskStatus = Jarvis.Domain.Tasks.TaskStatus;
 
 namespace Jarvis.Infrastructure.Conversations;
 
-public sealed class EfTextAgentStore(JarvisDbContext db, IMemoryStore memoryStore) : ITextAgentStore
+public sealed class EfTextAgentStore(
+    JarvisDbContext db,
+    IMemoryStore memoryStore,
+    TimeProvider timeProvider) : ITextAgentStore
 {
     public async Task<ContextPackage?> GetContextAsync(
         Guid userId,
@@ -91,10 +95,14 @@ public sealed class EfTextAgentStore(JarvisDbContext db, IMemoryStore memoryStor
             + conversation.Version + 1L
             + (currentSummary?.Version ?? 0L));
 
+        var localNow = TimeZoneInfo.ConvertTime(
+            timeProvider.GetUtcNow(),
+            ReminderService.ResolveTimeZone(user.TimeZone));
+
         return assembler.Assemble(new ContextAssemblyInput(
             contextVersion,
             fixedInstructions,
-            $"locale={user.Locale}; timezone={user.TimeZone}",
+            $"locale={user.Locale}; timezone={user.TimeZone}; now={localNow:yyyy-MM-dd HH:mm zzz}",
             currentSummary?.Summary ?? string.Empty,
             messages,
             string.Join("\n", taskText),

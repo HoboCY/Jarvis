@@ -9,6 +9,7 @@ using Jarvis.Api.Devices;
 using Jarvis.Api.Email;
 using Jarvis.Api.Outbox;
 using Jarvis.Api.Realtime;
+using Jarvis.Api.Reminders;
 using Jarvis.Api.Tasks;
 using Jarvis.Api.Notifications;
 using Jarvis.Api.Memory;
@@ -145,6 +146,9 @@ builder.Services.AddOpenApi(options =>
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/email/monitor",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/reminders",
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.EndsWith(
                 "/start",
@@ -372,6 +376,7 @@ app.MapMemoryEndpoints();
 app.MapApprovalEndpoints();
 app.MapDeviceEndpoints();
 app.MapEmailEndpoints();
+app.MapReminderEndpoints();
 app.MapMobilePairingEndpoints();
 app.MapHub<ClientHub>("/hubs/client").RequireAuthorization();
 app.MapHub<DeviceHub>("/hubs/device").RequireAuthorization(AuthenticationConstants.DevicePolicy);

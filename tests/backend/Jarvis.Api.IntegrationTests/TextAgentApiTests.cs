@@ -161,6 +161,32 @@ public sealed class TextAgentApiTests
         Assert.Equal(speech, receipt.SpokenText);
     }
 
+    [Fact]
+    public async Task VoiceTaskResultUsesSpokenSummaryWithoutLeakingHeadersIntoConversation()
+    {
+        const string spokenSummary = "有两件要处理：DMIT 账单 10 号到期，招行账单 20 号还款。";
+        const string writtenBody = "### 🔴 最紧急\n- DMIT 账单 10 号到期";
+        var chat = new ScriptedToolChatClient([
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, $"TASK_RESULT\nSPOKEN: {spokenSummary}\n{writtenBody}"))
+        ]);
+        using var factory = new TestApplicationFactory(null, true, null, textAgentChatClientFactory: new StaticChatClientFactory(chat));
+        using var client = CreateAuthorizedClient(factory);
+        var conversation = await CreateConversationAsync(client, "语音邮件摘要");
+        var session = await CreateVoiceSessionAsync(factory, conversation.Id);
+
+        using var accepted = await client.PostAsJsonAsync($"/api/v1/conversations/{conversation.Id}/turns/voice",
+            new VoiceAgentTurnRequest(session, new("voice-summary", "帮我看下邮件要处理什么")));
+        var receipt = await WaitForVoiceStatusAsync(client, accepted.Headers.Location!, "completed");
+
+        Assert.Equal(writtenBody, receipt.AssistantText);
+        Assert.Equal(spokenSummary, receipt.SpokenText);
+
+        var saved = (await client.GetFromJsonAsync<ConversationResponse>($"/api/v1/conversations/{conversation.Id}"))!;
+        Assert.Equal(writtenBody, saved.Messages[^1].Text);
+        Assert.DoesNotContain("TASK_RESULT", saved.Messages[^1].Text!, StringComparison.Ordinal);
+        Assert.DoesNotContain("SPOKEN:", saved.Messages[^1].Text!, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("succeeded", "completed", "本周已完成三项任务。", "任务已完成，结果已发到当前对话。")]
     [InlineData("failed", "failed", "后台任务执行失败。文件无法打开。", "任务未能完成，详情已发到当前对话。")]

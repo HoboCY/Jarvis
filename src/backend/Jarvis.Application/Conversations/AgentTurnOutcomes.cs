@@ -41,6 +41,7 @@ public static class AgentTurnOutcomes
         "get_task_status" => "好的，我查一下任务进度。",
         "cancel_task" => "好的，我帮你取消这个任务。",
         "remember_fact" => null,
+        "upsert_reminder" or "list_reminders" or "complete_reminder" or "dismiss_reminder" => null,
         _ when !string.IsNullOrWhiteSpace(toolName) => Acknowledgement,
         _ => null
     };
@@ -90,15 +91,18 @@ public static class AgentTurnOutcomes
 
     private static string CompletedSpeech(TextAgentRuntimeResult result)
     {
+        var summary = string.IsNullOrWhiteSpace(result.SpokenSummary) ? null : result.SpokenSummary.Trim();
         if (result.Actions.Any(a => a is { Type: "propose_email_action", Succeeded: true }))
-            return "操作建议已发到当前对话，等你确认。";
+            return summary ?? "操作建议已发到当前对话，等你确认。";
         if (result.Actions.Count == 0 && result.ReplyKind is VoiceReplyKind.Dialogue or VoiceReplyKind.NeedsInput)
-            return result.AssistantText;
+            return summary ?? result.AssistantText;
         if (result.ReplyKind == VoiceReplyKind.NeedsInput)
-            return "还需要你补充信息，请看对话里的问题。";
+            return summary ?? "还需要你补充信息，请看对话里的问题。";
         if (result.Actions.Any(a => !a.Succeeded)) return Partial;
         if (result.Actions.Any(a => a.Type == "cancel_task"))
-            return "取消请求已提交，详情已发到当前对话。";
+            return summary ?? "取消请求已提交，详情已发到当前对话。";
+        if (summary is not null)
+            return summary;
         return result.Actions.Count > 0 || result.ReplyKind == VoiceReplyKind.TaskResult ? Delivered : Replied;
     }
 }

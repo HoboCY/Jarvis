@@ -97,11 +97,39 @@ public sealed class AgentTurnOutcomesTests
     [InlineData("get_task_status", "好的，我查一下任务进度。")]
     [InlineData("cancel_task", "好的，我帮你取消这个任务。")]
     [InlineData("remember_fact", null)]
+    [InlineData("upsert_reminder", null)]
+    [InlineData("list_reminders", null)]
+    [InlineData("complete_reminder", null)]
+    [InlineData("dismiss_reminder", null)]
     [InlineData("custom_tool", AgentTurnOutcomes.Acknowledgement)]
     [InlineData(null, null)]
     [InlineData("   ", null)]
     public void AcknowledgementForToolMatchesActionIntent(string? toolName, string? expected)
     {
         Assert.Equal(expected, AgentTurnOutcomes.AcknowledgementForTool(toolName));
+    }
+
+    [Fact]
+    public void CompletedVoiceTurnUsesSpokenSummaryWhenProvidedUnlessAToolPartiallyFailed()
+    {
+        var taskWithTools = new TextAgentRuntimeResult(true, "### 🔴 最紧急\n- DMIT 账单", [ToolSucceeded],
+            ReplyKind: VoiceReplyKind.TaskResult, SpokenSummary: "有两件要处理：DMIT 账单 10 号到期。");
+        var taskWithoutTools = new TextAgentRuntimeResult(true, "完整总结", [],
+            ReplyKind: VoiceReplyKind.TaskResult, SpokenSummary: "简短播报总结。");
+        var dialogue = new TextAgentRuntimeResult(true, "书面详情", [],
+            ReplyKind: VoiceReplyKind.Dialogue, SpokenSummary: "口语简答。");
+        var needsInput = new TextAgentRuntimeResult(true, "问题详情", [ToolSucceeded],
+            ReplyKind: VoiceReplyKind.NeedsInput, SpokenSummary: "请告诉我选哪个邮箱。");
+        var proposeEmail = new TextAgentRuntimeResult(true, "确认单", [new TextAgentActionResult("propose_email_action", true)],
+            ReplyKind: VoiceReplyKind.TaskResult, SpokenSummary: "草稿已拟好，等你确认。");
+        var partialFailure = new TextAgentRuntimeResult(true, "部分失败", [ToolSucceeded, ToolFailed],
+            ReplyKind: VoiceReplyKind.TaskResult, SpokenSummary: "不应覆盖部分失败提示。");
+
+        Assert.Equal("有两件要处理：DMIT 账单 10 号到期。", AgentTurnOutcomes.AfterRun(voice: true, taskWithTools).SpokenText);
+        Assert.Equal("简短播报总结。", AgentTurnOutcomes.AfterRun(voice: true, taskWithoutTools).SpokenText);
+        Assert.Equal("口语简答。", AgentTurnOutcomes.AfterRun(voice: true, dialogue).SpokenText);
+        Assert.Equal("请告诉我选哪个邮箱。", AgentTurnOutcomes.AfterRun(voice: true, needsInput).SpokenText);
+        Assert.Equal("草稿已拟好，等你确认。", AgentTurnOutcomes.AfterRun(voice: true, proposeEmail).SpokenText);
+        Assert.Equal(AgentTurnOutcomes.Partial, AgentTurnOutcomes.AfterRun(voice: true, partialFailure).SpokenText);
     }
 }

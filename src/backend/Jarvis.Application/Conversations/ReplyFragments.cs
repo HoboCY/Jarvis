@@ -19,6 +19,8 @@ public interface IReplyFragmentPublisher
 /// </summary>
 public sealed class ReplyFragments(bool voice)
 {
+    public const string SpokenPrefix = "SPOKEN:";
+
     public static IReadOnlyDictionary<string, VoiceReplyKind> VoiceLabels { get; } = new Dictionary<string, VoiceReplyKind>(StringComparer.Ordinal)
     {
         ["TASK_RESULT"] = VoiceReplyKind.TaskResult,
@@ -30,6 +32,7 @@ public sealed class ReplyFragments(bool voice)
     // Null once the start of the reply is settled and deltas pass through unchanged.
     private StringBuilder? held = new();
     private bool labelPending = voice;
+    private bool spokenPending;
 
     /// <summary>Returns the text that may be shown now; empty while the start of the reply is still undecided.</summary>
     public string Next(string delta)
@@ -47,6 +50,29 @@ public sealed class ReplyFragments(bool voice)
             {
                 text = text[(newline + 1)..].TrimStart();
                 held.Clear().Append(text);
+                spokenPending = true;
+            }
+        }
+        if (spokenPending)
+        {
+            if (text.Length == 0) return "";
+            var newline = text.IndexOf('\n');
+            var line = (newline < 0 ? text : text[..newline]).TrimEnd('\r');
+            if (newline < 0)
+            {
+                if (SpokenPrefix.StartsWith(line, StringComparison.Ordinal)
+                    || line.StartsWith(SpokenPrefix, StringComparison.Ordinal))
+                    return "";
+                spokenPending = false;
+            }
+            else
+            {
+                spokenPending = false;
+                if (line.StartsWith(SpokenPrefix, StringComparison.Ordinal))
+                {
+                    text = text[(newline + 1)..].TrimStart();
+                    held.Clear().Append(text);
+                }
             }
         }
         if (text.Length == 0) return "";

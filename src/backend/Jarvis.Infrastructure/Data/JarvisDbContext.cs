@@ -9,6 +9,7 @@ using Jarvis.Domain.Notifications;
 using Jarvis.Domain.Memory;
 using Jarvis.Domain.Tasks;
 using Jarvis.Domain.Mobile;
+using Jarvis.Domain.Reminders;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -55,6 +56,8 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
     public DbSet<EmailMonitorSetting> EmailMonitorSettings => Set<EmailMonitorSetting>();
 
     public DbSet<EmailMonitorSeenMessage> EmailMonitorSeenMessages => Set<EmailMonitorSeenMessage>();
+
+    public DbSet<Reminder> Reminders => Set<Reminder>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -450,6 +453,27 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
                 .WithMany()
                 .HasForeignKey(seen => seen.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Reminder>(entity =>
+        {
+            entity.ToTable("Reminders");
+            entity.HasKey(reminder => reminder.Id);
+            entity.Property(reminder => reminder.Title).HasMaxLength(200).IsRequired();
+            entity.Property(reminder => reminder.Detail).HasMaxLength(2000);
+            entity.Property(reminder => reminder.SourceKind).HasMaxLength(32).IsRequired();
+            entity.Property(reminder => reminder.SourceRef).HasMaxLength(256);
+            entity.Property(reminder => reminder.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(reminder => reminder.LastReminderStage).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.HasIndex(reminder => new { reminder.UserId, reminder.Status, reminder.DueAtMs });
+            entity.HasIndex(reminder => new { reminder.UserId, reminder.SourceRef })
+                .IsUnique()
+                .HasFilter("\"SourceRef\" IS NOT NULL");
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(reminder => reminder.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(reminder => reminder.Version));
         });
     }
 
