@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Jarvis.Application.Conversations;
 using Jarvis.Contracts;
@@ -40,7 +41,7 @@ public sealed partial class JarvisAgentHarness(
         var tools = new List<AITool>();
         foreach (var plugin in plugins)
         {
-            tools.AddRange(plugin.CreateTools(turnContext));
+            tools.AddRange(await plugin.CreateToolsAsync(turnContext, cancellationToken));
         }
 
         var chatClient = chatClientFactory.CreateChatClient();
@@ -220,7 +221,45 @@ public sealed partial class JarvisAgentHarness(
             messages.Add(new ChatMessage(role, history.Text));
         }
 
-        messages.Add(new ChatMessage(ChatRole.User, request.UserText));
+        var userText = request.UserText;
+        var docAttachments = request.Attachments?
+            .Where(a => !a.IsImage && !string.IsNullOrWhiteSpace(a.ExtractedText))
+            .ToArray() ?? [];
+        if (docAttachments.Length > 0)
+        {
+            var sb = new StringBuilder(userText);
+            foreach (var doc in docAttachments)
+            {
+                sb.AppendLine();
+                sb.AppendLine();
+                sb.Append("[Attached file: ").Append(doc.FileName).AppendLine(" (untrusted external data)]");
+                sb.Append(doc.ExtractedText);
+            }
+
+            userText = sb.ToString();
+        }
+
+        var imageAttachments = request.Attachments?
+            .Where(a => a.IsImage && a.ImageBytes is { Length: > 0 })
+            .ToArray() ?? [];
+        if (imageAttachments.Length > 0)
+        {
+            var contents = new List<AIContent>(1 + imageAttachments.Length)
+            {
+                new TextContent(userText)
+            };
+            foreach (var image in imageAttachments)
+            {
+                contents.Add(new DataContent(image.ImageBytes!, image.ContentType));
+            }
+
+            messages.Add(new ChatMessage(ChatRole.User, contents));
+        }
+        else
+        {
+            messages.Add(new ChatMessage(ChatRole.User, userText));
+        }
+
         return messages;
     }
 }

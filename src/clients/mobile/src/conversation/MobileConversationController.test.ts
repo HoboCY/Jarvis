@@ -69,3 +69,19 @@ test("MobileConversationController holds reply-update refreshes while its own ty
   assert.deepEqual(duringTurn, [false, true]);
   assert.equal(controller.shouldRefreshOn({ conversationId: id, voiceTurn: false }), true);
 });
+
+test("MobileConversationController forwards attachmentIds and allows attachment-only send", async () => {
+  const backend = new FakeConversationBackend();
+  const controller = new MobileConversationController(backend, () => "typed-key-4");
+  const conv = await controller.open("00000000-0000-7000-8000-000000000015");
+
+  await controller.sendTyped("   ", "desktop", ["00000000-0000-7000-8000-000000000099"]);
+  assert.equal(backend.persisted.length, 1);
+  assert.equal(backend.persisted[0]?.conversationId, conv.id);
+  assert.deepEqual(backend.persisted[0]?.request, {
+    clientRequestId: "typed-key-4",
+    text: "请分析这个附件，说明关键信息并给出处理建议。",
+    preferredDeviceId: "desktop",
+    attachmentIds: ["00000000-0000-7000-8000-000000000099"]
+  });
+});

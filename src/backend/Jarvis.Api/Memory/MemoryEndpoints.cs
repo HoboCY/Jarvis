@@ -11,6 +11,11 @@ public static class MemoryEndpoints
     public static IEndpointRouteBuilder MapMemoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/memory-facts").RequireAuthorization();
+        group.MapGet("", ListAsync)
+            .WithName("ListMemoryFacts")
+            .WithSummary("List or search active long-term memory facts for the authenticated user.")
+            .Produces<MemoryFactListResponse>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
         group.MapPost("", SaveAsync)
             .WithName("CreateMemoryFact")
             .WithSummary("Persist an explicit user memory fact after source-message validation.")
@@ -28,6 +33,21 @@ public static class MemoryEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
         return endpoints;
+    }
+
+    private static async Task<IResult> ListAsync(
+        HttpContext httpContext,
+        MemoryService service,
+        string? query = null,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(httpContext, out var userId))
+        {
+            return Problem(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        }
+
+        return TypedResults.Ok(await service.ListActiveAsync(userId, query, limit, cancellationToken));
     }
 
     private static async Task<IResult> SaveAsync(

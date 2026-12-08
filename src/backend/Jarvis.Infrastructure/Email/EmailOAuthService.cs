@@ -339,6 +339,59 @@ public sealed class EmailOAuthService(
             || string.Equals(scope, "https://graph.microsoft.com/Mail.ReadWrite", StringComparison.OrdinalIgnoreCase));
     }
 
+    internal static bool HasCalendarReadScope(EmailProviderKind provider, string? scopeValue)
+    {
+        if (string.IsNullOrWhiteSpace(scopeValue))
+        {
+            return true;
+        }
+
+        var granted = scopeValue
+            .Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (granted.Length == 0)
+        {
+            return true;
+        }
+
+        if (provider == EmailProviderKind.Gmail)
+        {
+            return granted.Any(scope =>
+                scope.Contains("auth/calendar", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return granted.Any(scope =>
+            string.Equals(scope, "Calendars.Read", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scope, "Calendars.ReadWrite", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scope, "https://graph.microsoft.com/Calendars.Read", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scope, "https://graph.microsoft.com/Calendars.ReadWrite", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool HasCalendarWriteScope(EmailProviderKind provider, string? scopeValue)
+    {
+        if (string.IsNullOrWhiteSpace(scopeValue))
+        {
+            return true;
+        }
+
+        var granted = scopeValue
+            .Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (granted.Length == 0)
+        {
+            return true;
+        }
+
+        if (provider == EmailProviderKind.Gmail)
+        {
+            return granted.Any(scope =>
+                string.Equals(scope, "https://www.googleapis.com/auth/calendar.events", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(scope, "https://www.googleapis.com/auth/calendar", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return granted.Any(scope =>
+            string.Equals(scope, "Calendars.ReadWrite", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scope, "https://graph.microsoft.com/Calendars.ReadWrite", StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task<TokenExchangeResult> ExchangeCodeAsync(
         EmailProviderKind provider,
         string code,

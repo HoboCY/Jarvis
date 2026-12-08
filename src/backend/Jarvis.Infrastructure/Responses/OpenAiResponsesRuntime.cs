@@ -44,6 +44,10 @@ public sealed class OpenAiResponsesRuntime : IStoredResponsesRuntime
                     BackgroundModeEnabled = request.Background,
                     StoredOutputEnabled = request.Store
                 };
+                if (request.EnableWebSearch)
+                {
+                    createOptions.Tools.Add(ResponseTool.CreateWebSearchTool());
+                }
                 createOptions.InputItems.Add(ResponseItem.CreateUserMessageItem(request.Input));
                 var content = (BinaryContent)createOptions;
                 var requestOptions = new RequestOptions();

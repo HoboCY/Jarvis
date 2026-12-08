@@ -25,3 +25,11 @@ test("Desktop CSP keeps local wake-word native code outside the renderer", () =>
   assert.doesNotMatch(policy, /script-src[^;]*https?:/);
   assert.doesNotMatch(policy, /worker-src[^;]*https?:/);
 });
+
+test("Desktop CSP permits local data/blob images for attachment previews only", () => {
+  const policy = html.match(/content="([^"]*img-src[^"]*)"/)?.[1];
+
+  assert.ok(policy, "Renderer CSP img-src directive is missing.");
+  assert.match(policy, /img-src 'self' data: blob:;/);
+  assert.doesNotMatch(policy, /img-src[^;]*https?:/);
+});

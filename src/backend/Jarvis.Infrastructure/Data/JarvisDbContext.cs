@@ -1,3 +1,5 @@
+using Jarvis.Domain.Actions;
+using Jarvis.Domain.Attachments;
 using Jarvis.Domain.Conversations;
 using Jarvis.Domain.Approvals;
 using Jarvis.Domain.Devices;
@@ -9,7 +11,11 @@ using Jarvis.Domain.Notifications;
 using Jarvis.Domain.Memory;
 using Jarvis.Domain.Tasks;
 using Jarvis.Domain.Mobile;
+using Jarvis.Domain.Mcp;
 using Jarvis.Domain.Reminders;
+using Jarvis.Domain.Routines;
+using Jarvis.Domain.Skills;
+using Jarvis.Domain.Workspaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -58,6 +64,20 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
     public DbSet<EmailMonitorSeenMessage> EmailMonitorSeenMessages => Set<EmailMonitorSeenMessage>();
 
     public DbSet<Reminder> Reminders => Set<Reminder>();
+
+    public DbSet<McpServerConfig> McpServers => Set<McpServerConfig>();
+
+    public DbSet<ExternalActionProposal> ExternalActionProposals => Set<ExternalActionProposal>();
+
+    public DbSet<ScheduledRoutine> ScheduledRoutines => Set<ScheduledRoutine>();
+
+    public DbSet<Attachment> Attachments => Set<Attachment>();
+
+    public DbSet<ProjectProfile> ProjectProfiles => Set<ProjectProfile>();
+
+    public DbSet<AgentSkill> AgentSkills => Set<AgentSkill>();
+
+    public DbSet<UserSecret> UserSecrets => Set<UserSecret>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -474,6 +494,134 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
                 .HasForeignKey(reminder => reminder.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
             ConfigureVersion(entity.Property(reminder => reminder.Version));
+        });
+
+        modelBuilder.Entity<McpServerConfig>(entity =>
+        {
+            entity.ToTable("McpServers");
+            entity.HasKey(server => server.Id);
+            entity.Property(server => server.Name).HasMaxLength(64).IsRequired();
+            entity.Property(server => server.Transport).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(server => server.Command).HasMaxLength(500);
+            entity.Property(server => server.ArgsJson).HasMaxLength(20_000).IsRequired();
+            entity.Property(server => server.ProtectedEnvJson).HasMaxLength(64_000);
+            entity.Property(server => server.EndpointUrl).HasMaxLength(1_000);
+            entity.Property(server => server.ProtectedHeadersJson).HasMaxLength(64_000);
+            entity.Property(server => server.ToolPolicy).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.HasIndex(server => new { server.UserId, server.Name }).IsUnique();
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(server => server.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(server => server.Version));
+        });
+
+        modelBuilder.Entity<ExternalActionProposal>(entity =>
+        {
+            entity.ToTable("ExternalActionProposals");
+            entity.HasKey(proposal => proposal.Id);
+            entity.Property(proposal => proposal.ActionKind).HasMaxLength(64).IsRequired();
+            entity.Property(proposal => proposal.Provider).HasMaxLength(32).IsRequired();
+            entity.Property(proposal => proposal.Summary).HasMaxLength(500).IsRequired();
+            entity.Property(proposal => proposal.PayloadJson).HasMaxLength(64_000).IsRequired();
+            entity.Property(proposal => proposal.CreatedByTurnKey).HasMaxLength(200);
+            entity.Property(proposal => proposal.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(proposal => proposal.ResultSummary).HasMaxLength(2_000);
+            entity.Property(proposal => proposal.ErrorMessage).HasMaxLength(2_000);
+            entity.HasIndex(proposal => new { proposal.UserId, proposal.Status, proposal.CreatedAtMs });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(proposal => proposal.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(proposal => proposal.Version));
+        });
+
+        modelBuilder.Entity<ScheduledRoutine>(entity =>
+        {
+            entity.ToTable("ScheduledRoutines");
+            entity.HasKey(routine => routine.Id);
+            entity.Property(routine => routine.Name).HasMaxLength(100).IsRequired();
+            entity.Property(routine => routine.ActionKind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(routine => routine.Prompt).HasMaxLength(4_000);
+            entity.Property(routine => routine.SkillArgumentsJson).HasMaxLength(8_000);
+            entity.Property(routine => routine.ScheduleKind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(routine => routine.TimeZoneId).HasMaxLength(64).IsRequired();
+            entity.Property(routine => routine.LastSummary).HasMaxLength(2_000);
+            entity.Property(routine => routine.LastError).HasMaxLength(500);
+            entity.HasIndex(routine => new { routine.UserId, routine.Name }).IsUnique();
+            entity.HasIndex(routine => new { routine.Enabled, routine.NextRunAtMs });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(routine => routine.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(routine => routine.Version));
+        });
+
+        modelBuilder.Entity<Attachment>(entity =>
+        {
+            entity.ToTable("Attachments");
+            entity.HasKey(att => att.Id);
+            entity.Property(att => att.FileName).HasMaxLength(256).IsRequired();
+            entity.Property(att => att.ContentType).HasMaxLength(128).IsRequired();
+            entity.Property(att => att.Sha256).HasMaxLength(64).IsRequired();
+            entity.Property(att => att.StoragePath).HasMaxLength(1_000).IsRequired();
+            entity.Property(att => att.ExtractedText).HasMaxLength(64_000);
+            entity.HasIndex(att => new { att.UserId, att.ConversationId, att.CreatedAtMs });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(att => att.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(att => att.Version));
+        });
+
+        modelBuilder.Entity<ProjectProfile>(entity =>
+        {
+            entity.ToTable("ProjectProfiles");
+            entity.HasKey(profile => profile.Id);
+            entity.Property(profile => profile.Name).HasMaxLength(64).IsRequired();
+            entity.Property(profile => profile.RootPath).HasMaxLength(1_000).IsRequired();
+            entity.Property(profile => profile.Description).HasMaxLength(500);
+            entity.HasIndex(profile => new { profile.UserId, profile.Name }).IsUnique();
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(profile => profile.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(profile => profile.Version));
+        });
+
+        modelBuilder.Entity<AgentSkill>(entity =>
+        {
+            entity.ToTable("AgentSkills");
+            entity.HasKey(skill => skill.Id);
+            entity.Property(skill => skill.Slug).HasMaxLength(64).IsRequired();
+            entity.Property(skill => skill.Title).HasMaxLength(120).IsRequired();
+            entity.Property(skill => skill.Description).HasMaxLength(400).IsRequired();
+            entity.Property(skill => skill.InstructionsMarkdown).HasMaxLength(32_000).IsRequired();
+            entity.Property(skill => skill.ScriptContent).HasMaxLength(65_536);
+            entity.Property(skill => skill.RequiredSecretsJson).HasMaxLength(4_000).IsRequired();
+            entity.Property(skill => skill.LastRunSummary).HasMaxLength(2_000);
+            entity.Property(skill => skill.LastRunError).HasMaxLength(1_000);
+            entity.HasIndex(skill => new { skill.UserId, skill.Slug }).IsUnique();
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(skill => skill.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(skill => skill.Version));
+        });
+
+        modelBuilder.Entity<UserSecret>(entity =>
+        {
+            entity.ToTable("UserSecrets");
+            entity.HasKey(secret => secret.Id);
+            entity.Property(secret => secret.Name).HasMaxLength(64).IsRequired();
+            entity.Property(secret => secret.ProtectedValue).HasMaxLength(32_000).IsRequired();
+            entity.Property(secret => secret.Description).HasMaxLength(200);
+            entity.HasIndex(secret => new { secret.UserId, secret.Name }).IsUnique();
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(secret => secret.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(secret => secret.Version));
         });
     }
 

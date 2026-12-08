@@ -91,6 +91,58 @@ export type MemoryFactSaveResponse =
   paths["/api/v1/memory-facts"]["post"]["responses"][200]["content"]["application/json"];
 export type MemoryFactRetractResponse =
   paths["/api/v1/memory-facts/{memoryId}/retract"]["post"]["responses"][200]["content"]["application/json"];
+export type McpServerResponse =
+  paths["/api/v1/mcp/servers"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type McpServerListResponse =
+  paths["/api/v1/mcp/servers"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertMcpServerRequest =
+  NonNullable<paths["/api/v1/mcp/servers"]["post"]["requestBody"]>["content"]["application/json"];
+export type TestMcpServerResponse =
+  paths["/api/v1/mcp/servers/{serverId}/test"]["post"]["responses"][200]["content"]["application/json"];
+export type ExternalActionResponse =
+  paths["/api/v1/actions"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type ExternalActionListResponse =
+  paths["/api/v1/actions"]["get"]["responses"][200]["content"]["application/json"];
+export type CalendarEventListResponse =
+  paths["/api/v1/calendar/events"]["get"]["responses"][200]["content"]["application/json"];
+export type ScheduledRoutineResponse =
+  paths["/api/v1/routines"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type ScheduledRoutineListResponse =
+  paths["/api/v1/routines"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertScheduledRoutineRequest =
+  NonNullable<paths["/api/v1/routines"]["post"]["requestBody"]>["content"]["application/json"];
+export type RunRoutineResponse =
+  paths["/api/v1/routines/{routineId}/run-now"]["post"]["responses"][200]["content"]["application/json"];
+export type MemoryFactListResponse =
+  paths["/api/v1/memory-facts"]["get"]["responses"][200]["content"]["application/json"];
+export type UploadAttachmentRequest =
+  NonNullable<paths["/api/v1/attachments"]["post"]["requestBody"]>["content"]["application/json"];
+export type AttachmentResponse =
+  paths["/api/v1/attachments"]["post"]["responses"][201]["content"]["application/json"];
+export type AttachmentListResponse =
+  paths["/api/v1/attachments"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertProjectProfileRequest =
+  NonNullable<paths["/api/v1/project-profiles"]["post"]["requestBody"]>["content"]["application/json"];
+export type ProjectProfileResponse =
+  paths["/api/v1/project-profiles"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type ProjectProfileListResponse =
+  paths["/api/v1/project-profiles"]["get"]["responses"][200]["content"]["application/json"];
+export type SkillResponse =
+  paths["/api/v1/skills"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type SkillListResponse =
+  paths["/api/v1/skills"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertSkillRequest =
+  NonNullable<paths["/api/v1/skills"]["post"]["requestBody"]>["content"]["application/json"];
+export type RunSkillRequest =
+  NonNullable<paths["/api/v1/skills/{skillId}/run"]["post"]["requestBody"]>["content"]["application/json"];
+export type RunSkillResponse =
+  paths["/api/v1/skills/{skillId}/run"]["post"]["responses"][200]["content"]["application/json"];
+export type UserSecretResponse =
+  paths["/api/v1/secrets"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type UserSecretListResponse =
+  paths["/api/v1/secrets"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertUserSecretRequest =
+  NonNullable<paths["/api/v1/secrets/{name}"]["put"]["requestBody"]>["content"]["application/json"];
 
 export async function getDesktopDevice(
   baseUrl: string,
@@ -433,6 +485,340 @@ export async function ingestRealtimeEvents(
     idempotencyKey,
     options
   ) as Promise<RealtimeEventsIngestResponse>;
+}
+
+export async function listMcpServers(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<McpServerListResponse> {
+  return requestGetJson(new URL("/api/v1/mcp/servers", baseUrl), options) as Promise<McpServerListResponse>;
+}
+
+export async function createMcpServer(
+  baseUrl: string,
+  request: UpsertMcpServerRequest,
+  options: ApiRequestOptions = {}
+): Promise<McpServerResponse> {
+  return requestJson(new URL("/api/v1/mcp/servers", baseUrl), request, undefined, options) as Promise<McpServerResponse>;
+}
+
+export async function updateMcpServer(
+  baseUrl: string,
+  serverId: string,
+  request: UpsertMcpServerRequest,
+  options: ApiRequestOptions = {}
+): Promise<McpServerResponse> {
+  return requestMethodJson(
+    new URL(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, baseUrl),
+    "PUT",
+    request,
+    options
+  ) as Promise<McpServerResponse>;
+}
+
+export async function deleteMcpServer(
+  baseUrl: string,
+  serverId: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, baseUrl), options);
+}
+
+export async function testMcpServer(
+  baseUrl: string,
+  serverId: string,
+  options: ApiRequestOptions = {}
+): Promise<TestMcpServerResponse> {
+  return requestJson(
+    new URL(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/test`, baseUrl),
+    {},
+    undefined,
+    options
+  ) as Promise<TestMcpServerResponse>;
+}
+
+export async function listExternalActions(
+  baseUrl: string,
+  status = "pending",
+  options: ApiRequestOptions = {}
+): Promise<ExternalActionListResponse> {
+  const url = new URL("/api/v1/actions", baseUrl);
+  url.searchParams.set("status", status);
+  return requestGetJson(url, options) as Promise<ExternalActionListResponse>;
+}
+
+export async function approveExternalAction(
+  baseUrl: string,
+  actionId: string,
+  trustSkill = false,
+  options: ApiRequestOptions = {}
+): Promise<ExternalActionResponse> {
+  return requestJson(
+    new URL(`/api/v1/actions/${encodeURIComponent(actionId)}/approve`, baseUrl),
+    { trustSkill },
+    undefined,
+    options
+  ) as Promise<ExternalActionResponse>;
+}
+
+export async function rejectExternalAction(
+  baseUrl: string,
+  actionId: string,
+  options: ApiRequestOptions = {}
+): Promise<ExternalActionResponse> {
+  return requestJson(
+    new URL(`/api/v1/actions/${encodeURIComponent(actionId)}/reject`, baseUrl),
+    {},
+    undefined,
+    options
+  ) as Promise<ExternalActionResponse>;
+}
+
+export async function listCalendarEvents(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<CalendarEventListResponse> {
+  return requestGetJson(new URL("/api/v1/calendar/events", baseUrl), options) as Promise<CalendarEventListResponse>;
+}
+
+export async function listRoutines(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<ScheduledRoutineListResponse> {
+  return requestGetJson(new URL("/api/v1/routines", baseUrl), options) as Promise<ScheduledRoutineListResponse>;
+}
+
+export async function createRoutine(
+  baseUrl: string,
+  request: UpsertScheduledRoutineRequest,
+  options: ApiRequestOptions = {}
+): Promise<ScheduledRoutineResponse> {
+  return requestJson(new URL("/api/v1/routines", baseUrl), request, undefined, options) as Promise<ScheduledRoutineResponse>;
+}
+
+export async function updateRoutine(
+  baseUrl: string,
+  routineId: string,
+  request: UpsertScheduledRoutineRequest,
+  options: ApiRequestOptions = {}
+): Promise<ScheduledRoutineResponse> {
+  return requestMethodJson(
+    new URL(`/api/v1/routines/${encodeURIComponent(routineId)}`, baseUrl),
+    "PUT",
+    request,
+    options
+  ) as Promise<ScheduledRoutineResponse>;
+}
+
+export async function deleteRoutine(
+  baseUrl: string,
+  routineId: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/routines/${encodeURIComponent(routineId)}`, baseUrl), options);
+}
+
+export async function runRoutineNow(
+  baseUrl: string,
+  routineId: string,
+  options: ApiRequestOptions = {}
+): Promise<RunRoutineResponse> {
+  return requestJson(
+    new URL(`/api/v1/routines/${encodeURIComponent(routineId)}/run-now`, baseUrl),
+    {},
+    undefined,
+    options
+  ) as Promise<RunRoutineResponse>;
+}
+
+export async function listMemoryFacts(
+  baseUrl: string,
+  query?: string,
+  options: ApiRequestOptions = {}
+): Promise<MemoryFactListResponse> {
+  const url = new URL("/api/v1/memory-facts", baseUrl);
+  if (query && query.trim().length > 0) {
+    url.searchParams.set("query", query.trim());
+  }
+  return requestGetJson(url, options) as Promise<MemoryFactListResponse>;
+}
+
+export async function listAttachments(
+  baseUrl: string,
+  conversationId?: string,
+  options: ApiRequestOptions = {}
+): Promise<AttachmentListResponse> {
+  const url = new URL("/api/v1/attachments", baseUrl);
+  if (conversationId) {
+    url.searchParams.set("conversationId", conversationId);
+  }
+  return requestGetJson(url, options) as Promise<AttachmentListResponse>;
+}
+
+export async function uploadAttachment(
+  baseUrl: string,
+  request: UploadAttachmentRequest,
+  options: ApiRequestOptions = {}
+): Promise<AttachmentResponse> {
+  return requestJson(new URL("/api/v1/attachments", baseUrl), request, undefined, options) as Promise<AttachmentResponse>;
+}
+
+export async function deleteAttachment(
+  baseUrl: string,
+  attachmentId: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/attachments/${encodeURIComponent(attachmentId)}`, baseUrl), options);
+}
+
+export async function listProjectProfiles(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<ProjectProfileListResponse> {
+  return requestGetJson(new URL("/api/v1/project-profiles", baseUrl), options) as Promise<ProjectProfileListResponse>;
+}
+
+export async function createProjectProfile(
+  baseUrl: string,
+  request: UpsertProjectProfileRequest,
+  options: ApiRequestOptions = {}
+): Promise<ProjectProfileResponse> {
+  return requestJson(new URL("/api/v1/project-profiles", baseUrl), request, undefined, options) as Promise<ProjectProfileResponse>;
+}
+
+export async function updateProjectProfile(
+  baseUrl: string,
+  profileId: string,
+  request: UpsertProjectProfileRequest,
+  options: ApiRequestOptions = {}
+): Promise<ProjectProfileResponse> {
+  return requestMethodJson(
+    new URL(`/api/v1/project-profiles/${encodeURIComponent(profileId)}`, baseUrl),
+    "PUT",
+    request,
+    options
+  ) as Promise<ProjectProfileResponse>;
+}
+
+export async function deleteProjectProfile(
+  baseUrl: string,
+  profileId: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/project-profiles/${encodeURIComponent(profileId)}`, baseUrl), options);
+}
+
+export async function listSkills(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<SkillListResponse> {
+  return requestGetJson(new URL("/api/v1/skills", baseUrl), options) as Promise<SkillListResponse>;
+}
+
+export async function createSkill(
+  baseUrl: string,
+  request: UpsertSkillRequest,
+  options: ApiRequestOptions = {}
+): Promise<SkillResponse> {
+  return requestJson(new URL("/api/v1/skills", baseUrl), request, undefined, options) as Promise<SkillResponse>;
+}
+
+export async function updateSkill(
+  baseUrl: string,
+  skillId: string,
+  request: UpsertSkillRequest,
+  options: ApiRequestOptions = {}
+): Promise<SkillResponse> {
+  return requestMethodJson(
+    new URL(`/api/v1/skills/${encodeURIComponent(skillId)}`, baseUrl),
+    "PUT",
+    request,
+    options
+  ) as Promise<SkillResponse>;
+}
+
+export async function deleteSkill(
+  baseUrl: string,
+  skillId: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/skills/${encodeURIComponent(skillId)}`, baseUrl), options);
+}
+
+export async function runSkill(
+  baseUrl: string,
+  skillId: string,
+  request: RunSkillRequest = {},
+  options: ApiRequestOptions = {}
+): Promise<RunSkillResponse> {
+  return requestJson(
+    new URL(`/api/v1/skills/${encodeURIComponent(skillId)}/run`, baseUrl),
+    request,
+    undefined,
+    options
+  ) as Promise<RunSkillResponse>;
+}
+
+export async function listUserSecrets(
+  baseUrl: string,
+  options: ApiRequestOptions = {}
+): Promise<UserSecretListResponse> {
+  return requestGetJson(new URL("/api/v1/secrets", baseUrl), options) as Promise<UserSecretListResponse>;
+}
+
+export async function upsertUserSecret(
+  baseUrl: string,
+  name: string,
+  request: UpsertUserSecretRequest,
+  options: ApiRequestOptions = {}
+): Promise<UserSecretResponse> {
+  return requestMethodJson(
+    new URL(`/api/v1/secrets/${encodeURIComponent(name)}`, baseUrl),
+    "PUT",
+    request,
+    options
+  ) as Promise<UserSecretResponse>;
+}
+
+export async function deleteUserSecret(
+  baseUrl: string,
+  name: string,
+  options: ApiRequestOptions = {}
+): Promise<void> {
+  return requestDelete(new URL(`/api/v1/secrets/${encodeURIComponent(name)}`, baseUrl), options);
+}
+
+async function requestMethodJson(
+  url: URL,
+  method: "PUT" | "PATCH",
+  body: unknown,
+  options: ApiRequestOptions
+): Promise<unknown> {
+  const fetcher = options.fetcher ?? fetch;
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (options.bearerToken) {
+    headers.set("Authorization", `Bearer ${options.bearerToken}`);
+  }
+  const response = await fetcher(url, {
+    method,
+    headers,
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) {
+    throw new Error(`Jarvis API request failed with ${response.status}.`);
+  }
+  return response.json();
+}
+
+async function requestDelete(url: URL, options: ApiRequestOptions): Promise<void> {
+  const headers = new Headers();
+  if (options.bearerToken) {
+    headers.set("Authorization", `Bearer ${options.bearerToken}`);
+  }
+  const response = await (options.fetcher ?? fetch)(url, { method: "DELETE", headers });
+  if (!response.ok) {
+    throw new Error(`Jarvis API request failed with ${response.status}.`);
+  }
 }
 
 async function requestJson(

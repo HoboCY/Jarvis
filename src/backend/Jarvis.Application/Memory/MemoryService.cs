@@ -80,6 +80,34 @@ public sealed class MemoryService(IMemoryStore store)
             cancellationToken);
     }
 
+    public async Task<MemoryFactListResponse> ListActiveAsync(
+        Guid userId,
+        string? query,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var boundedLimit = Math.Clamp(limit <= 0 ? 50 : limit, 1, 200);
+        var items = await store.GetActiveForContextAsync(userId, cancellationToken, maxItems: 200);
+        var trimmedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+
+        var filtered = trimmedQuery is null
+            ? items
+            : items.Where(item =>
+                item.Key.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
+                || item.Value.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase));
+
+        return new MemoryFactListResponse(
+            filtered
+                .Take(boundedLimit)
+                .Select(item => new MemoryFactItemResponse(
+                    item.MemoryId,
+                    item.Key,
+                    item.Value,
+                    item.Sensitive,
+                    item.EntityVersion))
+                .ToArray());
+    }
+
     private static string? ValidateKey(string? key)
     {
         if (string.IsNullOrWhiteSpace(key))

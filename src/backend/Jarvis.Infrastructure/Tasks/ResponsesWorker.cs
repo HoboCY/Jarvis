@@ -236,6 +236,7 @@ public sealed class ResponsesWorker(
         else if (string.IsNullOrWhiteSpace(execution.ExternalExecutionId))
         {
             var task = await db.Tasks.AsNoTracking().SingleAsync(item => item.Id == prepared.TaskId, cancellationToken);
+            var enableWebSearch = HasCapability(task.RequiredCapabilitiesJson, "networkResearch");
             try
             {
                 result = await runtime.CreateAsync(
@@ -243,7 +244,8 @@ public sealed class ResponsesWorker(
                         ResolveModel(),
                         "Return a concise, user-safe text result. Do not claim unperformed actions.",
                         BuildInput(task.Goal, task.ExpectedOutput),
-                        CreateIdempotencyKey(prepared.TaskId, prepared.ExecutionId!.Value)),
+                        CreateIdempotencyKey(prepared.TaskId, prepared.ExecutionId!.Value),
+                        EnableWebSearch: enableWebSearch),
                     cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -557,6 +559,24 @@ public sealed class ResponsesWorker(
         bool CancellationRequested)
     {
         public static PrepareResult NotHandled { get; } = new(false, false, Guid.Empty, null, null, false);
+    }
+
+    private static bool HasCapability(string? capabilitiesJson, string capability)
+    {
+        if (string.IsNullOrWhiteSpace(capabilitiesJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            var items = JsonSerializer.Deserialize<string[]>(capabilitiesJson);
+            return items is not null && items.Contains(capability, StringComparer.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public void Dispose() => processGate.Dispose();

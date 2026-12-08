@@ -326,6 +326,181 @@ public sealed partial class OutlookGraphEmailClient(
         }
     }
 
+    public async Task<EmailActionExecutionResult> ExecuteActionAsync(
+        Guid userId,
+        EmailProposedAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var actionType = action.ActionType.Trim().ToLowerInvariant();
+        if (actionType == "mark_read")
+        {
+            var markResult = await MarkMessagesReadAsync(userId, action.MessageIds, cancellationToken);
+            return new EmailActionExecutionResult(
+                Succeeded: markResult.Warning is null && markResult.FailedMessageIds.Count == 0,
+                Summary: $"[outlook] 已将 {markResult.MarkedCount}/{markResult.RequestedCount} 封邮件标为已读。",
+                Warning: markResult.Warning);
+        }
+
+        var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Outlook, cancellationToken);
+        if (stored is not null && !EmailOAuthService.HasMailWriteScope(EmailProviderKind.Outlook, stored.Scopes))
+        {
+            return new EmailActionExecutionResult(
+                false,
+                string.Empty,
+                "Outlook 当前仅授予只读权限，请在设置页断开并重新连接 Outlook 以授予 Mail.ReadWrite 权限。");
+        }
+
+        var settings = options.Value.Outlook;
+        var accessToken = await TryAcquireTokenAsync(userId, settings, cancellationToken);
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return new EmailActionExecutionResult(false, string.Empty, "Outlook is not connected.");
+        }
+
+        var baseUri = EnsureTrailingSlash(settings.GraphBaseUrl);
+        using var client = httpClientFactory.CreateClient(HttpClientName);
+
+        if (actionType == "create_draft_reply")
+        {
+            var targetId = action.MessageIds.Count > 0 ? action.MessageIds[0] : null;
+            if (string.IsNullOrWhiteSpace(targetId))
+            {
+                return new EmailActionExecutionResult(false, string.Empty, "create_draft_reply requires a messageId.");
+            }
+
+            var draftUri = new Uri(baseUri, $"me/messages/{Uri.EscapeDataString(targetId)}/createReply");
+            using var draftReq = new HttpRequestMessage(HttpMethod.Post, draftUri);
+            draftReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            draftReq.Content = new StringContent(
+                JsonSerializer.Serialize(new { comment = action.DraftBodyPreview ?? string.Empty }),
+                Encoding.UTF8,
+                "application/json");
+            using var draftResp = await client.SendAsync(draftReq, cancellationToken);
+            if (!draftResp.IsSuccessStatusCode)
+            {
+                return new EmailActionExecutionResult(
+                    false,
+                    string.Empty,
+                    draftResp.StatusCode == HttpStatusCode.Forbidden
+                        ? "Outlook 拒绝创建草稿（HTTP 403），请重新授权 Mail.ReadWrite。"
+                        : $"Outlook createReply returned HTTP {(int)draftResp.StatusCode}.");
+            }
+
+            string? draftId = null;
+            await using var draftStream = await draftResp.Content.ReadAsStreamAsync(cancellationToken);
+            using var draftDoc = await JsonDocument.ParseAsync(draftStream, cancellationToken: cancellationToken);
+            if (draftDoc.RootElement.TryGetProperty("id", out var idEl))
+            {
+                draftId = idEl.GetString();
+            }
+
+            return new EmailActionExecutionResult(true, "[outlook] 已创建回复草稿（未发送，可在邮箱草稿箱查看）。", CreatedDraftId: draftId);
+        }
+
+        if (actionType is "archive" or "move_folder")
+        {
+            var destination = actionType == "archive"
+                ? "archive"
+                : await ResolveOutlookFolderIdAsync(client, baseUri, accessToken, action.TargetFolderOrLabel!, cancellationToken);
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                return new EmailActionExecutionResult(false, string.Empty, $"未找到 Outlook 文件夹 '{action.TargetFolderOrLabel}'。");
+            }
+
+            var succeeded = 0;
+            foreach (var messageId in action.MessageIds)
+            {
+                var moveUri = new Uri(baseUri, $"me/messages/{Uri.EscapeDataString(messageId)}/move");
+                using var moveReq = new HttpRequestMessage(HttpMethod.Post, moveUri);
+                moveReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                moveReq.Content = new StringContent(
+                    JsonSerializer.Serialize(new { destinationId = destination }),
+                    Encoding.UTF8,
+                    "application/json");
+                using var moveResp = await client.SendAsync(moveReq, cancellationToken);
+                if (moveResp.IsSuccessStatusCode)
+                {
+                    succeeded++;
+                }
+            }
+
+            return succeeded == action.MessageIds.Count
+                ? new EmailActionExecutionResult(true, $"[outlook] 已{(actionType == "archive" ? "归档" : $"移动至 {action.TargetFolderOrLabel}")} {succeeded} 封邮件。")
+                : new EmailActionExecutionResult(false, string.Empty, $"Outlook {actionType} 仅成功 {succeeded}/{action.MessageIds.Count} 封。");
+        }
+
+        if (actionType == "apply_label")
+        {
+            var category = action.TargetFolderOrLabel!.Trim();
+            var succeeded = 0;
+            foreach (var messageId in action.MessageIds)
+            {
+                var patchUri = new Uri(baseUri, $"me/messages/{Uri.EscapeDataString(messageId)}");
+                using var patchReq = new HttpRequestMessage(HttpMethod.Patch, patchUri);
+                patchReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                patchReq.Content = new StringContent(
+                    JsonSerializer.Serialize(new { categories = new[] { category } }),
+                    Encoding.UTF8,
+                    "application/json");
+                using var patchResp = await client.SendAsync(patchReq, cancellationToken);
+                if (patchResp.IsSuccessStatusCode)
+                {
+                    succeeded++;
+                }
+            }
+
+            return succeeded == action.MessageIds.Count
+                ? new EmailActionExecutionResult(true, $"[outlook] 已为 {succeeded} 封邮件添加分类 '{category}'。")
+                : new EmailActionExecutionResult(false, string.Empty, $"Outlook apply_label 仅成功 {succeeded}/{action.MessageIds.Count} 封。");
+        }
+
+        return new EmailActionExecutionResult(false, string.Empty, $"Unsupported email action '{action.ActionType}'.");
+    }
+
+    private static async Task<string?> ResolveOutlookFolderIdAsync(
+        HttpClient client,
+        Uri baseUri,
+        string accessToken,
+        string folderName,
+        CancellationToken cancellationToken)
+    {
+        var trimmed = folderName.Trim();
+        var wellKnown = NormalizeWellKnownFolder(trimmed);
+        if (!string.Equals(wellKnown, trimmed, StringComparison.Ordinal))
+        {
+            return wellKnown;
+        }
+
+        var uri = new Uri(baseUri, "me/mailFolders?$top=50&$select=id,displayName");
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var resp = await client.SendAsync(req, cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        if (!doc.RootElement.TryGetProperty("value", out var folders) || folders.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var folder in folders.EnumerateArray())
+        {
+            var displayName = folder.TryGetProperty("displayName", out var nameEl) ? nameEl.GetString() : null;
+            var id = folder.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(id) && string.Equals(displayName, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
+
     private static string ResolveRefreshScope(string? storedScopes, string configuredScopes)
     {
         var raw = !string.IsNullOrWhiteSpace(storedScopes)

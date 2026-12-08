@@ -36,3 +36,12 @@ public sealed record MemoryFactRetractResponse(
     Guid MemoryId,
     bool Retracted,
     MemoryFactStatusValue Status);
+
+public sealed record MemoryFactItemResponse(
+    Guid MemoryId,
+    string Key,
+    string Value,
+    bool Sensitive,
+    long EntityVersion);
+
+public sealed record MemoryFactListResponse(IReadOnlyList<MemoryFactItemResponse> Items);

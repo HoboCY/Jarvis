@@ -17,7 +17,8 @@ public sealed record ResponsesCreateRequest(
     string Input,
     string IdempotencyKey,
     bool Background = true,
-    bool Store = true);
+    bool Store = true,
+    bool EnableWebSearch = false);
 
 public sealed record ResponsesResult(
     string? ResponseId,

@@ -34,7 +34,7 @@ public sealed class OutlookEmailOptions
 
     public string AccessToken { get; set; } = string.Empty;
 
-    public string Scopes { get; set; } = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/User.Read offline_access openid profile email";
+    public string Scopes { get; set; } = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/User.Read offline_access openid profile email";
 
     public string GraphBaseUrl { get; set; } = "https://graph.microsoft.com/v1.0/";
 
@@ -67,9 +67,11 @@ public sealed class GmailEmailOptions
 
     public string AccessToken { get; set; } = string.Empty;
 
-    public string Scopes { get; set; } = "https://www.googleapis.com/auth/gmail.modify email";
+    public string Scopes { get; set; } = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events email";
 
     public string ApiBaseUrl { get; set; } = "https://gmail.googleapis.com/gmail/v1/";
+
+    public string CalendarApiBaseUrl { get; set; } = "https://www.googleapis.com/calendar/v3/";
 
     public string AuthorizeEndpoint { get; set; } = "https://accounts.google.com/o/oauth2/v2/auth";
 

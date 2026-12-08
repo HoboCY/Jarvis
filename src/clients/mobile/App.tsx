@@ -20,6 +20,14 @@ import { createReactNativeAudioRouteBoundary } from "./src/audio/reactNativeAudi
 import { MobileLifecycleController, type MobileAppStateSource, type MobileLifecycleRuntime } from "./src/lifecycle/MobileLifecycleController";
 import { VoiceSessionCoordinator, type VoiceSessionAttempt } from "./src/voice/VoiceSessionCoordinator";
 import { buildMobileRealtimeBootstrapRequest, buildMobileTaskRequest } from "./src/app/MobileRequestBuilders";
+import {
+  formatMobileActionPreview,
+  MobileWorkspacePanelsClient,
+  type MobileExternalActionItem,
+  type MobileReminderItem,
+  type MobileRoutineItem,
+  type MobileUploadedAttachment
+} from "./src/app/MobileWorkspacePanels";
 import { createMobileIdempotencyKey } from "./src/platform/mobileUuid";
 
 const configuredApiBaseUrl = globalThis.__JARVIS_API_BASE_URL__?.trim() ?? "";
@@ -28,6 +36,7 @@ const unconfiguredApiBaseUrl = "https://configure.invalid";
 type MobileServices = {
   session: MobileApiSession;
   feed: MobileTaskNotificationFeed;
+  panels: MobileWorkspacePanelsClient;
   signalR: MobileSignalRConnection;
   audio: MobileAudioRoute;
   conversation: MobileConversationController;
@@ -77,6 +86,9 @@ function createServices(): MobileServices {
       { decision, scope, clientRequestId: idempotencyKey },
       idempotencyKey)
   });
+  const panels = new MobileWorkspacePanelsClient(
+    session,
+    () => createMobileIdempotencyKey("mobile-panel"));
   const signalR = createProductionMobileSignalRConnection(configuredApiBaseUrl || unconfiguredApiBaseUrl, session, feed);
   const audio = new MobileAudioRoute(createReactNativeAudioRouteBoundary());
   const voice = new VoiceSessionCoordinator(AppState.currentState === "active");
@@ -170,6 +182,7 @@ function createServices(): MobileServices {
   return {
     session,
     feed,
+    panels,
     signalR,
     audio,
     conversation,
@@ -227,7 +240,28 @@ export default function App(): React.JSX.Element {
   const [messages, setMessages] = useState<MobileMessage[]>([]);
   const conversationRefresh = useRef(0);
   const [lastTurnTiming, setLastTurnTiming] = useState<{ sentAtMs: number; repliedAtMs: number }>();
+  const [pendingActions, setPendingActions] = useState<readonly MobileExternalActionItem[]>([]);
+  const [expandedActionIds, setExpandedActionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [routines, setRoutines] = useState<readonly MobileRoutineItem[]>([]);
+  const [reminders, setReminders] = useState<readonly MobileReminderItem[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<readonly MobileUploadedAttachment[]>([]);
+  const [panelsBusy, setPanelsBusy] = useState(false);
   const [, setFeedRevision] = useState(0);
+
+  async function refreshWorkspacePanels(): Promise<void> {
+    try {
+      const [actionsList, routinesList, remindersList] = await Promise.all([
+        services.panels.listPendingActions(),
+        services.panels.listRoutines(),
+        services.panels.listReminders()
+      ]);
+      setPendingActions(actionsList);
+      setRoutines(routinesList);
+      setReminders(remindersList);
+    } catch {
+      // Best-effort refresh when offline or unpaired.
+    }
+  }
 
   function syncFeedState(): void {
     setTaskCount(services.feed.tasks.length);
@@ -430,6 +464,7 @@ export default function App(): React.JSX.Element {
       services.voice.setForeground(state === "active");
       if (state === "active") {
         void refreshEmailAccounts();
+        void refreshWorkspacePanels();
         // SignalR is foreground-only, so reply updates pushed while backgrounded were missed.
         const openConversationId = services.conversation.conversationId;
         if (openConversationId) void refreshConversation(openConversationId);
@@ -572,20 +607,76 @@ export default function App(): React.JSX.Element {
     }
   }
 
+  async function decideExternalAction(actionId: string, decision: "approve" | "reject", trustSkill = false): Promise<void> {
+    setPanelsBusy(true);
+    try {
+      if (decision === "approve") {
+        await services.panels.approveAction(actionId, trustSkill);
+        setStatus(trustSkill ? "已批准执行并信任该技能" : "外部操作已批准执行");
+      } else {
+        await services.panels.rejectAction(actionId);
+        setStatus("外部操作已拒绝");
+      }
+      await refreshWorkspacePanels();
+      await services.feed.refresh();
+      syncFeedState();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "外部操作处理失败");
+    } finally {
+      setPanelsBusy(false);
+    }
+  }
+
+  async function runRoutineNow(routineId: string): Promise<void> {
+    setPanelsBusy(true);
+    try {
+      const res = await services.panels.runRoutineNow(routineId);
+      setStatus(res.succeeded ? `简报已执行：${res.summary.slice(0, 48)}` : `例程失败：${res.error ?? "未知错误"}`);
+      await refreshWorkspacePanels();
+      await services.feed.refresh();
+      syncFeedState();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "执行例程失败");
+    } finally {
+      setPanelsBusy(false);
+    }
+  }
+
+  async function handleReminderAction(reminderId: string, action: "complete" | "dismiss"): Promise<void> {
+    setPanelsBusy(true);
+    try {
+      if (action === "complete") {
+        await services.panels.completeReminder(reminderId);
+        setStatus("提醒已完成");
+      } else {
+        await services.panels.dismissReminder(reminderId);
+        setStatus("提醒已忽略");
+      }
+      await refreshWorkspacePanels();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "提醒处理失败");
+    } finally {
+      setPanelsBusy(false);
+    }
+  }
+
   async function send(): Promise<void> {
     const text = draft.trim();
-    if (!text) {
+    const attachmentIds = pendingAttachments.map(a => a.id);
+    if (!text && attachmentIds.length === 0) {
       return;
     }
     const sentAtMs = Date.now();
     setStatus("Jarvis 思考中…");
     try {
       if (!conversationId) setConversationId((await services.conversation.open()).id);
-      await services.conversation.sendTyped(text, preferredDeviceId);
+      await services.conversation.sendTyped(text, preferredDeviceId, attachmentIds);
       const repliedAtMs = Date.now();
       setDraft("");
+      setPendingAttachments([]);
       setLastTurnTiming({ sentAtMs, repliedAtMs });
       await services.feed.refresh();
+      await refreshWorkspacePanels();
       syncFeedState();
       setStatus("Agent 已回复");
     } catch (error) {
@@ -868,6 +959,63 @@ export default function App(): React.JSX.Element {
             <View style={styles.row}>
               <Button title="批准本次" onPress={() => void decideApproval(approval.id, "approve")} />
               <Button title="拒绝" onPress={() => void decideApproval(approval.id, "deny")} />
+            </View>
+          </View>
+        ))}
+        <View style={styles.taskRow}>
+          <Text>待确认外部操作（{pendingActions.length}）</Text>
+          <Button title="刷新面板" onPress={() => void refreshWorkspacePanels()} disabled={panelsBusy} />
+        </View>
+        {pendingActions.map(action => {
+          const preview = formatMobileActionPreview(action.payloadJson);
+          const expanded = expandedActionIds.has(action.id);
+          return (
+            <View key={action.id} style={{ gap: 6, padding: 10, borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 8, backgroundColor: "white" }}>
+              <Text>{action.actionKind} · {action.provider}</Text>
+              <Text style={styles.hint}>{action.summary}</Text>
+              {preview ? (
+                <View>
+                  <Button
+                    title={expanded ? "收起详情" : "查看详情/代码"}
+                    onPress={() => {
+                      setExpandedActionIds(prev => {
+                        const next = new Set(prev);
+                        if (next.has(action.id)) next.delete(action.id);
+                        else next.add(action.id);
+                        return next;
+                      });
+                    }}
+                  />
+                  {expanded ? <Text style={styles.hint}>{preview}</Text> : null}
+                </View>
+              ) : null}
+              <View style={styles.row}>
+                <Button title="批准执行" onPress={() => void decideExternalAction(action.id, "approve", false)} disabled={panelsBusy} />
+                {action.actionKind === "skill.run" ? (
+                  <Button title="批准并信任" onPress={() => void decideExternalAction(action.id, "approve", true)} disabled={panelsBusy} />
+                ) : null}
+                <Button title="拒绝" onPress={() => void decideExternalAction(action.id, "reject")} disabled={panelsBusy} />
+              </View>
+            </View>
+          );
+        })}
+        <Text>定时简报与例程（{routines.length}）</Text>
+        {routines.map(routine => (
+          <View key={routine.id} style={styles.taskRow}>
+            <View style={styles.feedText}>
+              <Text>{routine.name} · {routine.actionKind}</Text>
+              {routine.lastSummary ? <Text style={styles.hint}>{routine.lastSummary.slice(0, 120)}</Text> : null}
+            </View>
+            <Button title="立即运行" onPress={() => void runRoutineNow(routine.id)} disabled={panelsBusy} />
+          </View>
+        ))}
+        <Text>待办提醒（{reminders.length}）</Text>
+        {reminders.map(reminder => (
+          <View key={reminder.id} style={styles.taskRow}>
+            <Text style={styles.feedText}>{reminder.title}</Text>
+            <View style={styles.row}>
+              <Button title="完成" onPress={() => void handleReminderAction(reminder.id, "complete")} disabled={panelsBusy} />
+              <Button title="忽略" onPress={() => void handleReminderAction(reminder.id, "dismiss")} disabled={panelsBusy} />
             </View>
           </View>
         ))}

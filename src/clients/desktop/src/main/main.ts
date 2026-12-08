@@ -1,5 +1,5 @@
 import { HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification as ElectronNotification, safeStorage, session, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification as ElectronNotification, safeStorage, screen, session, shell, systemPreferences, Tray } from "electron";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -58,6 +58,19 @@ import {
   type DesktopShutdownFallbackSession
 } from "./desktop-shutdown.js";
 import { DesktopConversationSelectionStore } from "./desktop-conversation-selection-store.js";
+import {
+  captureDesktopSource,
+  computeBoundedCaptureSize,
+  listDesktopCaptureSources,
+  readClipboardPayload,
+  type CaptureScreenResult
+} from "./desktop-capture.js";
+import {
+  DesktopShortcutManager,
+  type DesktopShortcutConfig,
+  type DesktopShortcutStatus
+} from "./desktop-shortcuts.js";
+import { DesktopShortcutStore } from "./desktop-shortcut-store.js";
 import { SignalRControlCoordinator } from "./signalr-controls.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -145,6 +158,9 @@ const rendererMountProbeDelayMs = 50;
 let mainWindow: BrowserWindow | undefined;
 let overlayWindow: BrowserWindow | undefined;
 let tray: Tray | undefined;
+let shortcutStore: DesktopShortcutStore | undefined;
+let shortcutManager: DesktopShortcutManager | undefined;
+let currentShortcutConfig: DesktopShortcutConfig | undefined;
 let signalRConnection: HubConnection | undefined;
 let signalRControls: SignalRControlCoordinator | undefined;
 let rendererEntryUrl: string | undefined;
@@ -802,6 +818,122 @@ function ensureMainWindow(): BrowserWindow | undefined {
   return mainWindow;
 }
 
+function getScreenPermissionStatus(): string {
+  if (process.platform !== "darwin") {
+    return "granted";
+  }
+  try {
+    return systemPreferences.getMediaAccessStatus("screen");
+  } catch {
+    return "unknown";
+  }
+}
+
+function sendQuickActionToRenderer(
+  window: BrowserWindow | undefined,
+  payload: Record<string, unknown>
+): void {
+  if (!window || window.isDestroyed()) {
+    return;
+  }
+  const dispatch = (): void => {
+    if (!window.isDestroyed()) {
+      window.webContents.send("desktop:quickAction", payload);
+    }
+  };
+  if (window.webContents.isLoading()) {
+    window.webContents.once("did-finish-load", dispatch);
+  } else {
+    dispatch();
+  }
+}
+
+async function performScreenCapture(options: {
+  sourceId?: string;
+  hideWindow?: boolean;
+}): Promise<CaptureScreenResult> {
+  const permissionStatus = getScreenPermissionStatus();
+  if (permissionStatus === "denied" || permissionStatus === "restricted") {
+    return { ok: false, errorCode: "screen_permission_denied" };
+  }
+
+  const cursorPoint = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursorPoint);
+  const thumbnailSize = computeBoundedCaptureSize(
+    display.size.width,
+    display.size.height,
+    display.scaleFactor || 1
+  );
+
+  const shouldTemporarilyHide = !options.sourceId
+    && options.hideWindow !== false
+    && Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+
+  if (shouldTemporarilyHide && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+    await new Promise<void>(resolveWait => setTimeout(resolveWait, 180));
+  }
+
+  try {
+    return await captureDesktopSource(desktopCapturer, {
+      permissionStatus,
+      sourceId: options.sourceId,
+      displayId: String(display.id),
+      thumbnailSize
+    });
+  } finally {
+    if (shouldTemporarilyHide) {
+      const target = ensureMainWindow();
+      if (target && !target.isDestroyed()) {
+        app.focus({ steal: true });
+      }
+    }
+  }
+}
+
+function toggleMainWindowQuickly(): void {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+    return;
+  }
+  const target = ensureMainWindow();
+  if (target) {
+    app.focus({ steal: true });
+    sendQuickActionToRenderer(target, { action: "focusComposer" });
+  }
+}
+
+async function triggerShortcutCapture(): Promise<void> {
+  const result = await performScreenCapture({ hideWindow: true });
+  const target = ensureMainWindow();
+  if (!target) {
+    return;
+  }
+  app.focus({ steal: true });
+  if (result.ok) {
+    sendQuickActionToRenderer(target, {
+      action: "attachCapturedImage",
+      fileName: result.fileName,
+      contentType: result.contentType,
+      base64Data: result.base64Data
+    });
+  } else {
+    sendQuickActionToRenderer(target, {
+      action: "captureError",
+      errorCode: result.errorCode
+    });
+  }
+}
+
+function triggerShortcutPaste(): void {
+  const target = ensureMainWindow();
+  if (!target) {
+    return;
+  }
+  app.focus({ steal: true });
+  sendQuickActionToRenderer(target, { action: "pasteClipboard" });
+}
+
 function updateTrayMenu(): void {
   if (!tray) {
     return;
@@ -819,6 +951,19 @@ function updateTrayMenu(): void {
         }
       }
     },
+    {
+      label: "截屏提问",
+      click: () => {
+        void triggerShortcutCapture();
+      }
+    },
+    {
+      label: "粘贴剪贴板提问",
+      click: () => {
+        triggerShortcutPaste();
+      }
+    },
+    { type: "separator" },
     {
       label: "Quit",
       click: () => {
@@ -1129,6 +1274,11 @@ if (!app.requestSingleInstanceLock()) {
         : Array.isArray(input.allowedRoots) && input.allowedRoots.length <= 20
           ? input.allowedRoots.map(item => requiredString(item, "allowedRoots", 4_000))
           : (() => { throw desktopActionFailure("terminal", "invalid_input"); })();
+      const attachmentIds = input.attachmentIds === undefined || input.attachmentIds === null
+        ? undefined
+        : Array.isArray(input.attachmentIds) && input.attachmentIds.length <= 8
+          ? input.attachmentIds.map(item => requiredUuid(item, "attachmentIds"))
+          : (() => { throw desktopActionFailure("terminal", "invalid_input"); })();
       const turn = {
         clientRequestId: requiredString(input.clientRequestId, "clientRequestId"),
         text: requiredString(input.text, "text", 100_000),
@@ -1136,7 +1286,8 @@ if (!app.requestSingleInstanceLock()) {
         allowedRoots,
         allowWriteFiles: input.allowWriteFiles === true,
         allowRunCommands: input.allowRunCommands === true,
-        allowNetwork: input.allowNetwork === true
+        allowNetwork: input.allowNetwork === true,
+        ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {})
       };
       const key = requiredString(input.idempotencyKey, "idempotencyKey");
       const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns`;
@@ -1225,6 +1376,292 @@ if (!app.requestSingleInstanceLock()) {
     });
     handleDesktopIpc("backend:runEmailMonitorNow", () =>
       requestBackend("/api/v1/email/monitor/run-now", "POST", {}, randomUUID()));
+    handleDesktopIpc("backend:listMcpServers", () =>
+      requestBackend("/api/v1/mcp/servers", "GET"));
+    handleDesktopIpc("backend:listSkills", () =>
+      requestBackend("/api/v1/skills", "GET"));
+    handleDesktopIpc("backend:createSkill", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/skills", "POST", {
+        slug: requiredString(input.slug, "slug", 64),
+        title: requiredString(input.title, "title", 120),
+        description: typeof input.description === "string" ? input.description : "",
+        instructionsMarkdown: typeof input.instructionsMarkdown === "string" ? input.instructionsMarkdown : "",
+        runtimeKind: typeof input.runtimeKind === "string" ? input.runtimeKind : "none",
+        scriptContent: typeof input.scriptContent === "string" ? input.scriptContent : null,
+        requiredSecrets: optionalStringArray(input.requiredSecrets, "requiredSecrets", 20),
+        trustMode: typeof input.trustMode === "string" ? input.trustMode : "requireApproval",
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true
+      });
+    });
+    handleDesktopIpc("backend:updateSkill", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const skillId = requiredUuid(input.skillId, "skillId");
+      return requestBackend(`/api/v1/skills/${encodeURIComponent(skillId)}`, "PUT", {
+        slug: requiredString(input.slug, "slug", 64),
+        title: requiredString(input.title, "title", 120),
+        description: typeof input.description === "string" ? input.description : "",
+        instructionsMarkdown: typeof input.instructionsMarkdown === "string" ? input.instructionsMarkdown : "",
+        runtimeKind: typeof input.runtimeKind === "string" ? input.runtimeKind : "none",
+        scriptContent: typeof input.scriptContent === "string" ? input.scriptContent : null,
+        requiredSecrets: optionalStringArray(input.requiredSecrets, "requiredSecrets", 20),
+        trustMode: typeof input.trustMode === "string" ? input.trustMode : "requireApproval",
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true
+      });
+    });
+    handleDesktopIpc("backend:deleteSkill", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const skillId = requiredUuid(input.skillId, "skillId");
+      return requestBackend(`/api/v1/skills/${encodeURIComponent(skillId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:runSkill", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const skillId = requiredUuid(input.skillId, "skillId");
+      return requestBackend(`/api/v1/skills/${encodeURIComponent(skillId)}/run`, "POST", {
+        argumentsJson: typeof input.argumentsJson === "string" ? input.argumentsJson : null,
+        workingDirectory: typeof input.workingDirectory === "string" ? input.workingDirectory : null
+      });
+    });
+    handleDesktopIpc("backend:listSecrets", () =>
+      requestBackend("/api/v1/secrets", "GET"));
+    handleDesktopIpc("backend:upsertSecret", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const name = requiredString(input.name, "name", 64);
+      return requestBackend(`/api/v1/secrets/${encodeURIComponent(name)}`, "PUT", {
+        value: requiredString(input.value, "value", 16_384),
+        description: typeof input.description === "string" ? input.description : null
+      });
+    });
+    handleDesktopIpc("backend:deleteSecret", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const name = requiredString(input.name, "name", 64);
+      return requestBackend(`/api/v1/secrets/${encodeURIComponent(name)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:createMcpServer", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/mcp/servers", "POST", {
+        name: requiredString(input.name, "name"),
+        transport: requiredString(input.transport, "transport"),
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        command: typeof input.command === "string" ? input.command : null,
+        args: optionalStringArray(input.args, "args", 50),
+        env: input.env && typeof input.env === "object" && !Array.isArray(input.env) ? input.env : null,
+        endpointUrl: typeof input.endpointUrl === "string" ? input.endpointUrl : null,
+        headers: input.headers && typeof input.headers === "object" && !Array.isArray(input.headers) ? input.headers : null,
+        toolPolicy: typeof input.toolPolicy === "string" ? input.toolPolicy : "readOnlyAutoApprove",
+        timeoutSeconds: typeof input.timeoutSeconds === "number" ? input.timeoutSeconds : 30
+      });
+    });
+    handleDesktopIpc("backend:updateMcpServer", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const serverId = requiredString(input.serverId, "serverId");
+      return requestBackend(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, "PUT", {
+        name: requiredString(input.name, "name"),
+        transport: requiredString(input.transport, "transport"),
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        command: typeof input.command === "string" ? input.command : null,
+        args: optionalStringArray(input.args, "args", 50),
+        env: input.env && typeof input.env === "object" && !Array.isArray(input.env) ? input.env : null,
+        endpointUrl: typeof input.endpointUrl === "string" ? input.endpointUrl : null,
+        headers: input.headers && typeof input.headers === "object" && !Array.isArray(input.headers) ? input.headers : null,
+        toolPolicy: typeof input.toolPolicy === "string" ? input.toolPolicy : "readOnlyAutoApprove",
+        timeoutSeconds: typeof input.timeoutSeconds === "number" ? input.timeoutSeconds : 30
+      });
+    });
+    handleDesktopIpc("backend:deleteMcpServer", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const serverId = requiredString(input.serverId, "serverId");
+      return requestBackend(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:testMcpServer", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const serverId = requiredString(input.serverId, "serverId");
+      return requestBackend(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/test`, "POST", {});
+    });
+    handleDesktopIpc("backend:listExternalActions", () =>
+      requestBackend("/api/v1/actions?status=pending", "GET"));
+    handleDesktopIpc("backend:approveExternalAction", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const actionId = requiredString(input.actionId, "actionId");
+      const trustSkill = typeof input.trustSkill === "boolean" ? input.trustSkill : false;
+      return requestBackend(`/api/v1/actions/${encodeURIComponent(actionId)}/approve`, "POST", { trustSkill });
+    });
+    handleDesktopIpc("backend:rejectExternalAction", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const actionId = requiredString(input.actionId, "actionId");
+      return requestBackend(`/api/v1/actions/${encodeURIComponent(actionId)}/reject`, "POST", {});
+    });
+    handleDesktopIpc("backend:listRoutines", () =>
+      requestBackend("/api/v1/routines", "GET"));
+    handleDesktopIpc("backend:createRoutine", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/routines", "POST", {
+        name: requiredString(input.name, "name"),
+        actionKind: requiredString(input.actionKind, "actionKind"),
+        scheduleKind: requiredString(input.scheduleKind, "scheduleKind"),
+        prompt: typeof input.prompt === "string" ? input.prompt : null,
+        hourOfDay: typeof input.hourOfDay === "number" ? input.hourOfDay : 9,
+        minuteOfHour: typeof input.minuteOfHour === "number" ? input.minuteOfHour : 0,
+        dayOfWeek: typeof input.dayOfWeek === "number" ? input.dayOfWeek : null,
+        intervalMinutes: typeof input.intervalMinutes === "number" ? input.intervalMinutes : null,
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        skillId: typeof input.skillId === "string" && input.skillId ? input.skillId : null,
+        skillSlug: typeof input.skillSlug === "string" && input.skillSlug ? input.skillSlug : null,
+        skillArgumentsJson: typeof input.skillArgumentsJson === "string" ? input.skillArgumentsJson : null
+      });
+    });
+    handleDesktopIpc("backend:updateRoutine", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const routineId = requiredString(input.routineId, "routineId");
+      return requestBackend(`/api/v1/routines/${encodeURIComponent(routineId)}`, "PUT", {
+        name: requiredString(input.name, "name"),
+        actionKind: requiredString(input.actionKind, "actionKind"),
+        scheduleKind: requiredString(input.scheduleKind, "scheduleKind"),
+        prompt: typeof input.prompt === "string" ? input.prompt : null,
+        hourOfDay: typeof input.hourOfDay === "number" ? input.hourOfDay : 9,
+        minuteOfHour: typeof input.minuteOfHour === "number" ? input.minuteOfHour : 0,
+        dayOfWeek: typeof input.dayOfWeek === "number" ? input.dayOfWeek : null,
+        intervalMinutes: typeof input.intervalMinutes === "number" ? input.intervalMinutes : null,
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        skillId: typeof input.skillId === "string" && input.skillId ? input.skillId : null,
+        skillSlug: typeof input.skillSlug === "string" && input.skillSlug ? input.skillSlug : null,
+        skillArgumentsJson: typeof input.skillArgumentsJson === "string" ? input.skillArgumentsJson : null
+      });
+    });
+    handleDesktopIpc("backend:deleteRoutine", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const routineId = requiredString(input.routineId, "routineId");
+      return requestBackend(`/api/v1/routines/${encodeURIComponent(routineId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:runRoutineNow", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const routineId = requiredString(input.routineId, "routineId");
+      return requestBackend(`/api/v1/routines/${encodeURIComponent(routineId)}/run-now`, "POST", {});
+    });
+    handleDesktopIpc("backend:listMemoryFacts", (_event, value: unknown) => {
+      const input = value && typeof value === "object" ? value as Record<string, unknown> : {};
+      const query = typeof input.query === "string" && input.query.trim().length > 0
+        ? `?query=${encodeURIComponent(input.query.trim())}`
+        : "";
+      return requestBackend(`/api/v1/memory-facts${query}`, "GET");
+    });
+    handleDesktopIpc("backend:retractMemoryFact", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const memoryId = requiredString(input.memoryId, "memoryId");
+      return requestBackend(`/api/v1/memory-facts/${encodeURIComponent(memoryId)}/retract`, "POST", {}, randomUUID());
+    });
+    handleDesktopIpc("desktop:readClipboardText", async () => {
+      const raw = await clipboard.readText();
+      const text = typeof raw === "string" ? raw : "";
+      return { text: text.length > 20_000 ? text.slice(0, 20_000) : text };
+    });
+    handleDesktopIpc("desktop:readClipboardPayload", () =>
+      readClipboardPayload({
+        readImage: () => {
+          const reader = clipboard as unknown as { readImage?: () => Electron.NativeImage };
+          return typeof reader.readImage === "function"
+            ? reader.readImage()
+            : nativeImage.createEmpty();
+        },
+        readText: () => clipboard.readText()
+      }));
+    handleDesktopIpc("desktop:listCaptureSources", () =>
+      listDesktopCaptureSources(desktopCapturer, getScreenPermissionStatus()));
+    handleDesktopIpc("desktop:captureScreen", (_event, value: unknown) => {
+      const input = value && typeof value === "object" && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : {};
+      const sourceId = typeof input.sourceId === "string" && input.sourceId.trim().length > 0
+        ? input.sourceId.trim()
+        : undefined;
+      const hideWindow = typeof input.hideWindow === "boolean" ? input.hideWindow : true;
+      return performScreenCapture({ sourceId, hideWindow });
+    });
+    handleDesktopIpc("desktop:openScreenRecordingSettings", async () => {
+      if (process.platform === "darwin") {
+        await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+      }
+      return { opened: process.platform === "darwin" };
+    });
+    handleDesktopIpc("desktop:getShortcuts", async (): Promise<DesktopShortcutStatus> => {
+      const config = currentShortcutConfig ?? await shortcutStore!.get();
+      currentShortcutConfig = config;
+      return {
+        config,
+        registered: shortcutManager?.getRegistrationMap() ?? {
+          toggleWindow: false,
+          captureScreen: false,
+          pasteClipboard: false
+        },
+        screenPermission: getScreenPermissionStatus()
+      };
+    });
+    handleDesktopIpc("desktop:updateShortcuts", async (_event, value: unknown): Promise<DesktopShortcutStatus> => {
+      const input = requiredBody(value);
+      const saved = await shortcutStore!.set({
+        enabled: Boolean(input.enabled),
+        toggleWindow: requiredString(input.toggleWindow, "toggleWindow", 64),
+        captureScreen: requiredString(input.captureScreen, "captureScreen", 64),
+        pasteClipboard: requiredString(input.pasteClipboard, "pasteClipboard", 64)
+      });
+      currentShortcutConfig = saved;
+      const registered = shortcutManager?.apply(saved) ?? {
+        toggleWindow: false,
+        captureScreen: false,
+        pasteClipboard: false
+      };
+      return {
+        config: saved,
+        registered,
+        screenPermission: getScreenPermissionStatus()
+      };
+    });
+    handleDesktopIpc("backend:uploadAttachment", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/attachments", "POST", {
+        fileName: requiredString(input.fileName, "fileName", 256),
+        contentType: requiredString(input.contentType, "contentType", 128),
+        base64Data: requiredString(input.base64Data, "base64Data", 20_000_000),
+        conversationId: typeof input.conversationId === "string" && input.conversationId ? input.conversationId : null
+      });
+    });
+    handleDesktopIpc("backend:deleteAttachment", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const attachmentId = requiredUuid(input.attachmentId, "attachmentId");
+      return requestBackend(`/api/v1/attachments/${encodeURIComponent(attachmentId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:listProjectProfiles", () =>
+      requestBackend("/api/v1/project-profiles", "GET"));
+    handleDesktopIpc("backend:createProjectProfile", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/project-profiles", "POST", {
+        name: requiredString(input.name, "name", 64),
+        rootPath: requiredString(input.rootPath, "rootPath", 1_000),
+        description: typeof input.description === "string" ? input.description.slice(0, 500) : null,
+        allowWriteFiles: input.allowWriteFiles === true,
+        allowRunCommands: input.allowRunCommands === true,
+        allowNetwork: input.allowNetwork === true,
+        isDefault: input.isDefault === true
+      });
+    });
+    handleDesktopIpc("backend:updateProjectProfile", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const profileId = requiredUuid(input.profileId, "profileId");
+      return requestBackend(`/api/v1/project-profiles/${encodeURIComponent(profileId)}`, "PUT", {
+        name: requiredString(input.name, "name", 64),
+        rootPath: requiredString(input.rootPath, "rootPath", 1_000),
+        description: typeof input.description === "string" ? input.description.slice(0, 500) : null,
+        allowWriteFiles: input.allowWriteFiles === true,
+        allowRunCommands: input.allowRunCommands === true,
+        allowNetwork: input.allowNetwork === true,
+        isDefault: input.isDefault === true
+      });
+    });
+    handleDesktopIpc("backend:deleteProjectProfile", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const profileId = requiredUuid(input.profileId, "profileId");
+      return requestBackend(`/api/v1/project-profiles/${encodeURIComponent(profileId)}`, "DELETE");
+    });
     handleDesktopIpc("backend:createRealtimeClientSecret", (_event, value: unknown) => {
       if (isQuitting) {
         throw desktopActionFailure("terminal", "cancelled");
@@ -1534,6 +1971,16 @@ if (!app.requestSingleInstanceLock()) {
     rendererEntryUrl = getRendererEntryUrl(app.isPackaged, process.env.JARVIS_DEV_SERVER_URL);
     const window = ensureMainWindow();
     createTray();
+    shortcutStore = new DesktopShortcutStore(app.getPath("userData"));
+    shortcutManager = new DesktopShortcutManager(globalShortcut, {
+      toggleWindow: () => toggleMainWindowQuickly(),
+      captureScreen: () => {
+        void triggerShortcutCapture();
+      },
+      pasteClipboard: () => triggerShortcutPaste()
+    });
+    currentShortcutConfig = await shortcutStore.get();
+    shortcutManager.apply(currentShortcutConfig);
     if (window) {
       void writeDesktopSmokeMarker(window);
     }
@@ -1557,5 +2004,6 @@ app.on("before-quit", event => {
 });
 
 app.on("will-quit", () => {
+  shortcutManager?.dispose();
   void bundledBackendManager.stop();
 });

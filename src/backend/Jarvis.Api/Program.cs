@@ -1,25 +1,34 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Security.Claims;
+using Jarvis.Api.Actions;
+using Jarvis.Api.Attachments;
 using Jarvis.Api.Authentication;
+using Jarvis.Api.Calendar;
 using Jarvis.Api.Configuration;
 using Jarvis.Api.Conversations;
 using Jarvis.Api.Approvals;
 using Jarvis.Api.Devices;
 using Jarvis.Api.Email;
+using Jarvis.Api.Mcp;
 using Jarvis.Api.Outbox;
 using Jarvis.Api.Realtime;
 using Jarvis.Api.Reminders;
+using Jarvis.Api.Routines;
+using Jarvis.Api.Skills;
 using Jarvis.Api.Tasks;
 using Jarvis.Api.Notifications;
 using Jarvis.Api.Memory;
 using Jarvis.Api.Mobile;
 using Jarvis.Api.Observability;
 using Jarvis.Api.Diagnostics;
+using Jarvis.Api.Workspaces;
 using Jarvis.Application.Conversations;
 using Jarvis.Application.Email;
+using Jarvis.Application.Mcp;
 using Jarvis.Application.Outbox;
 using Jarvis.Application.Mobile;
+using Jarvis.Application.Skills;
 using Jarvis.Contracts;
 using Jarvis.Infrastructure;
 using Jarvis.Infrastructure.Data;
@@ -48,6 +57,8 @@ builder.Services.AddScoped<DiagnosticsService>();
 builder.Services.AddDataProtection()
     .SetApplicationName("Jarvis");
 builder.Services.AddSingleton<IEmailTokenProtector, DataProtectionEmailTokenProtector>();
+builder.Services.AddSingleton<IMcpSecretProtector, DataProtectionMcpSecretProtector>();
+builder.Services.AddSingleton<ISkillSecretProtector, DataProtectionSkillSecretProtector>();
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi(options =>
 {
@@ -149,6 +160,24 @@ builder.Services.AddOpenApi(options =>
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/reminders",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/mcp",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/actions",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/calendar",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/routines",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/attachments",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/project-profiles",
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.EndsWith(
                 "/start",
@@ -377,6 +406,13 @@ app.MapApprovalEndpoints();
 app.MapDeviceEndpoints();
 app.MapEmailEndpoints();
 app.MapReminderEndpoints();
+app.MapMcpEndpoints();
+app.MapActionEndpoints();
+app.MapCalendarEndpoints();
+app.MapRoutineEndpoints();
+app.MapAttachmentEndpoints();
+app.MapProjectProfileEndpoints();
+app.MapSkillEndpoints();
 app.MapMobilePairingEndpoints();
 app.MapHub<ClientHub>("/hubs/client").RequireAuthorization();
 app.MapHub<DeviceHub>("/hubs/device").RequireAuthorization(AuthenticationConstants.DevicePolicy);

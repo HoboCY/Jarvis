@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -302,6 +303,221 @@ public sealed partial class GmailApiEmailClient(
         }
 
         return new EmailMarkReadResult(EmailProviderKind.Gmail, ids.Length, ids.Length, Array.Empty<string>());
+    }
+
+    public async Task<EmailActionExecutionResult> ExecuteActionAsync(
+        Guid userId,
+        EmailProposedAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var actionType = action.ActionType.Trim().ToLowerInvariant();
+        if (actionType == "mark_read")
+        {
+            var markResult = await MarkMessagesReadAsync(userId, action.MessageIds, cancellationToken);
+            return new EmailActionExecutionResult(
+                Succeeded: markResult.Warning is null && markResult.FailedMessageIds.Count == 0,
+                Summary: $"[gmail] 已将 {markResult.MarkedCount}/{markResult.RequestedCount} 封邮件标为已读。",
+                Warning: markResult.Warning);
+        }
+
+        var stored = await connectionStore.GetActiveAsync(userId, EmailProviderKind.Gmail, cancellationToken);
+        if (stored is not null && !EmailOAuthService.HasMailWriteScope(EmailProviderKind.Gmail, stored.Scopes))
+        {
+            return new EmailActionExecutionResult(
+                false,
+                string.Empty,
+                "Gmail 当前仅授予只读权限，请在设置页断开并重新连接 Gmail 以授予 gmail.modify 权限。");
+        }
+
+        var settings = options.Value.Gmail;
+        var accessToken = await TryAcquireTokenAsync(userId, settings, cancellationToken);
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return new EmailActionExecutionResult(false, string.Empty, "Gmail is not connected.");
+        }
+
+        var baseUri = EnsureTrailingSlash(settings.ApiBaseUrl);
+        using var client = httpClientFactory.CreateClient(HttpClientName);
+
+        if (actionType == "create_draft_reply")
+        {
+            var targetId = action.MessageIds.Count > 0 ? action.MessageIds[0] : null;
+            if (string.IsNullOrWhiteSpace(targetId))
+            {
+                return new EmailActionExecutionResult(false, string.Empty, "create_draft_reply requires a messageId.");
+            }
+
+            var metaUri = new Uri(baseUri, $"users/me/messages/{Uri.EscapeDataString(targetId)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Message-ID");
+            using var metaReq = new HttpRequestMessage(HttpMethod.Get, metaUri);
+            metaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            using var metaResp = await client.SendAsync(metaReq, cancellationToken);
+            if (!metaResp.IsSuccessStatusCode)
+            {
+                return new EmailActionExecutionResult(false, string.Empty, $"Gmail failed to read target message metadata (HTTP {(int)metaResp.StatusCode}).");
+            }
+
+            await using var metaStream = await metaResp.Content.ReadAsStreamAsync(cancellationToken);
+            using var metaDoc = await JsonDocument.ParseAsync(metaStream, cancellationToken: cancellationToken);
+            var threadId = metaDoc.RootElement.TryGetProperty("threadId", out var tEl) ? tEl.GetString() : null;
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (metaDoc.RootElement.TryGetProperty("payload", out var payloadEl)
+                && payloadEl.TryGetProperty("headers", out var headersEl)
+                && headersEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var h in headersEl.EnumerateArray())
+                {
+                    var name = h.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                    var val = h.TryGetProperty("value", out var vEl) ? vEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(name) && val is not null)
+                    {
+                        headers[name] = val;
+                    }
+                }
+            }
+
+            var to = headers.GetValueOrDefault("From") ?? string.Empty;
+            var origSubject = headers.GetValueOrDefault("Subject") ?? string.Empty;
+            var subject = !string.IsNullOrWhiteSpace(action.DraftSubject)
+                ? action.DraftSubject.Trim()
+                : origSubject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
+                    ? origSubject
+                    : $"Re: {origSubject}";
+            var msgIdHeader = headers.GetValueOrDefault("Message-ID");
+
+            var rfc = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(to))
+            {
+                rfc.AppendLine(CultureInfo.InvariantCulture, $"To: {to}");
+            }
+            rfc.AppendLine(CultureInfo.InvariantCulture, $"Subject: {subject}");
+            if (!string.IsNullOrWhiteSpace(msgIdHeader))
+            {
+                rfc.AppendLine(CultureInfo.InvariantCulture, $"In-Reply-To: {msgIdHeader}");
+                rfc.AppendLine(CultureInfo.InvariantCulture, $"References: {msgIdHeader}");
+            }
+            rfc.AppendLine("Content-Type: text/plain; charset=utf-8");
+            rfc.AppendLine();
+            rfc.Append(action.DraftBodyPreview ?? string.Empty);
+
+            var rawBase64Url = Convert.ToBase64String(Encoding.UTF8.GetBytes(rfc.ToString()))
+                .Replace('+', '-')
+                .Replace('/', '_')
+                .TrimEnd('=');
+
+            var draftUri = new Uri(baseUri, "users/me/drafts");
+            using var draftReq = new HttpRequestMessage(HttpMethod.Post, draftUri);
+            draftReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            draftReq.Content = new StringContent(
+                JsonSerializer.Serialize(new { message = new { threadId, raw = rawBase64Url } }),
+                Encoding.UTF8,
+                "application/json");
+            using var draftResp = await client.SendAsync(draftReq, cancellationToken);
+            if (!draftResp.IsSuccessStatusCode)
+            {
+                return new EmailActionExecutionResult(
+                    false,
+                    string.Empty,
+                    draftResp.StatusCode == HttpStatusCode.Forbidden
+                        ? "Gmail 拒绝创建草稿（HTTP 403），请重新授权 gmail.modify。"
+                        : $"Gmail create draft returned HTTP {(int)draftResp.StatusCode}.");
+            }
+
+            string? draftId = null;
+            await using var draftStream = await draftResp.Content.ReadAsStreamAsync(cancellationToken);
+            using var draftDoc = await JsonDocument.ParseAsync(draftStream, cancellationToken: cancellationToken);
+            if (draftDoc.RootElement.TryGetProperty("id", out var idEl))
+            {
+                draftId = idEl.GetString();
+            }
+
+            return new EmailActionExecutionResult(true, "[gmail] 已创建回复草稿（未发送，可在 Gmail 草稿箱查看）。", CreatedDraftId: draftId);
+        }
+
+        if (actionType == "archive")
+        {
+            var modUri = new Uri(baseUri, "users/me/messages/batchModify");
+            using var modReq = new HttpRequestMessage(HttpMethod.Post, modUri);
+            modReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            modReq.Content = new StringContent(
+                JsonSerializer.Serialize(new { ids = action.MessageIds, removeLabelIds = new[] { "INBOX" } }),
+                Encoding.UTF8,
+                "application/json");
+            using var modResp = await client.SendAsync(modReq, cancellationToken);
+            if (!modResp.IsSuccessStatusCode)
+            {
+                return new EmailActionExecutionResult(false, string.Empty, $"Gmail archive returned HTTP {(int)modResp.StatusCode}.");
+            }
+
+            return new EmailActionExecutionResult(true, $"[gmail] 已归档 {action.MessageIds.Count} 封邮件。");
+        }
+
+        if (actionType is "apply_label" or "move_folder")
+        {
+            var labelId = await ResolveGmailLabelIdAsync(client, baseUri, accessToken, action.TargetFolderOrLabel!, cancellationToken);
+            if (string.IsNullOrWhiteSpace(labelId))
+            {
+                return new EmailActionExecutionResult(false, string.Empty, $"未找到 Gmail 标签 '{action.TargetFolderOrLabel}'。");
+            }
+
+            var modUri = new Uri(baseUri, "users/me/messages/batchModify");
+            using var modReq = new HttpRequestMessage(HttpMethod.Post, modUri);
+            modReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            object payload = actionType == "move_folder"
+                ? new { ids = action.MessageIds, addLabelIds = new[] { labelId }, removeLabelIds = new[] { "INBOX" } }
+                : new { ids = action.MessageIds, addLabelIds = new[] { labelId } };
+            modReq.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var modResp = await client.SendAsync(modReq, cancellationToken);
+            if (!modResp.IsSuccessStatusCode)
+            {
+                return new EmailActionExecutionResult(false, string.Empty, $"Gmail {actionType} returned HTTP {(int)modResp.StatusCode}.");
+            }
+
+            return new EmailActionExecutionResult(
+                true,
+                $"[gmail] 已为 {action.MessageIds.Count} 封邮件应用标签 '{action.TargetFolderOrLabel}'。");
+        }
+
+        return new EmailActionExecutionResult(false, string.Empty, $"Unsupported email action '{action.ActionType}'.");
+    }
+
+    private static async Task<string?> ResolveGmailLabelIdAsync(
+        HttpClient client,
+        Uri baseUri,
+        string accessToken,
+        string labelName,
+        CancellationToken cancellationToken)
+    {
+        var trimmed = labelName.Trim();
+        var uri = new Uri(baseUri, "users/me/labels");
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var resp = await client.SendAsync(req, cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        if (!doc.RootElement.TryGetProperty("labels", out var labelsEl) || labelsEl.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var label in labelsEl.EnumerateArray())
+        {
+            var id = label.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+            var name = label.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(id)
+                && (string.Equals(id, trimmed, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                return id;
+            }
+        }
+
+        return null;
     }
 
     private async Task<string?> TryAcquireTokenAsync(

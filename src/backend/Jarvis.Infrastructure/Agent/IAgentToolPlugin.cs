@@ -11,6 +11,11 @@ public interface IAgentToolPlugin
     string Name { get; }
 
     IReadOnlyList<AITool> CreateTools(JarvisAgentTurnContext context);
+
+    ValueTask<IReadOnlyList<AITool>> CreateToolsAsync(
+        JarvisAgentTurnContext context,
+        CancellationToken cancellationToken)
+        => ValueTask.FromResult(CreateTools(context));
 }
 
 public sealed class JarvisAgentTurnContext(TextAgentRuntimeRequest request)

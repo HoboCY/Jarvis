@@ -127,7 +127,8 @@ public sealed record TextAgentTurnRequest(
     IReadOnlyList<string>? AllowedRoots = null,
     bool AllowWriteFiles = false,
     bool AllowRunCommands = false,
-    bool AllowNetwork = false);
+    bool AllowNetwork = false,
+    IReadOnlyList<Guid>? AttachmentIds = null);
 
 public sealed record VoiceAgentTurnRequest(Guid RealtimeSessionId, TextAgentTurnRequest Turn);
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, ConfigProvider, theme } from "antd";
+import { Button, ConfigProvider, Modal, theme } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { Prompts } from "@ant-design/x";
 import {
@@ -24,6 +24,7 @@ import {
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
 import "./app.css";
 import { MarkdownMessage } from "./MarkdownMessage.js";
+import { shouldAutoAttachScreenForVoice } from "./voice-screen-intent.js";
 
 const UNREAD_EMAIL_TRIAGE_PROMPT = "帮我整理 Outlook 和 Gmail 的未读邮件：只列出最紧急需要处理的事和较重要但没那么紧急的事，并标出截止时间和建议动作，广告和推广邮件不用展示。";
 import {
@@ -32,7 +33,26 @@ import {
   formatTurnDuration,
   messageStatusLabel
 } from "./message-time.js";
-import { SettingsView, type SettingsTab, type ThemePreference } from "./SettingsView.js";
+import {
+  SettingsView,
+  type SettingsMcpServer,
+  type SettingsMcpTestResult,
+  type SettingsMcpUpsertInput,
+  type SettingsMemoryItem,
+  type SettingsProjectProfileItem,
+  type SettingsProjectProfileUpsertInput,
+  type SettingsRoutineItem,
+  type SettingsRoutineUpsertInput,
+  type SettingsSecretItem,
+  type SettingsSecretUpsertInput,
+  type SettingsShortcutStatus,
+  type SettingsShortcutUpdateInput,
+  type SettingsSkillItem,
+  type SettingsSkillRunResult,
+  type SettingsSkillUpsertInput,
+  type SettingsTab,
+  type ThemePreference
+} from "./SettingsView.js";
 import {
   appendReplyFragment,
   ConversationSelectionOperationCoordinator,
@@ -828,6 +848,70 @@ export function App() {
   const [monitorNotice, setMonitorNotice] = useState<string | undefined>();
   const [vipInput, setVipInput] = useState("");
   const [keywordInput, setKeywordInput] = useState("");
+  const [mcpServers, setMcpServers] = useState<readonly SettingsMcpServer[]>([]);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpNotice, setMcpNotice] = useState<string | undefined>();
+  const [mcpTestResults, setMcpTestResults] = useState<Readonly<Record<string, SettingsMcpTestResult>>>({});
+  const [routines, setRoutines] = useState<readonly SettingsRoutineItem[]>([]);
+  const [routinesBusy, setRoutinesBusy] = useState(false);
+  const [routinesNotice, setRoutinesNotice] = useState<string | undefined>();
+  const [memoryFacts, setMemoryFacts] = useState<readonly SettingsMemoryItem[]>([]);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryQuery, setMemoryQuery] = useState("");
+  const [projectProfiles, setProjectProfiles] = useState<readonly SettingsProjectProfileItem[]>([]);
+  const [projectProfilesBusy, setProjectProfilesBusy] = useState(false);
+  const [projectProfilesNotice, setProjectProfilesNotice] = useState<string | undefined>();
+  const [pendingAttachments, setPendingAttachments] = useState<ReadonlyArray<{
+    id: string;
+    fileName: string;
+    contentType: string;
+    isImage: boolean;
+    previewDataUrl?: string;
+  }>>([]);
+  const pendingAttachmentsRef = useRef<readonly { id: string }[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
+  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const attachmentFileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const [capturePickerOpen, setCapturePickerOpen] = useState(false);
+  const [captureSources, setCaptureSources] = useState<ReadonlyArray<{
+    id: string;
+    name: string;
+    kind: "screen" | "window";
+    thumbnailDataUrl: string;
+  }>>([]);
+  const [screenPermissionDenied, setScreenPermissionDenied] = useState(false);
+  const [dragOverComposer, setDragOverComposer] = useState(false);
+  const [shortcutStatus, setShortcutStatus] = useState<SettingsShortcutStatus | undefined>();
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [shortcutNotice, setShortcutNotice] = useState<string | undefined>();
+  const [voiceAutoScreen, setVoiceAutoScreen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("jarvis:voice-auto-screen") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const voiceAutoScreenRef = useRef(voiceAutoScreen);
+  voiceAutoScreenRef.current = voiceAutoScreen;
+  const [skills, setSkills] = useState<readonly SettingsSkillItem[]>([]);
+  const [skillsBusy, setSkillsBusy] = useState(false);
+  const [skillsNotice, setSkillsNotice] = useState<string | undefined>();
+  const [skillRunResults, setSkillRunResults] = useState<Readonly<Record<string, SettingsSkillRunResult>>>({});
+  const [secrets, setSecrets] = useState<readonly SettingsSecretItem[]>([]);
+  const [secretsBusy, setSecretsBusy] = useState(false);
+  const [secretsNotice, setSecretsNotice] = useState<string | undefined>();
+  const [externalActions, setExternalActions] = useState<ReadonlyArray<{
+    id: string;
+    actionKind: string;
+    provider: string;
+    summary: string;
+    status: string;
+    payloadJson?: string | null;
+  }>>([]);
+  const [busyExternalActionIds, setBusyExternalActionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedExternalActionIds, setExpandedExternalActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const controller = useRef<DesktopRealtimeController | undefined>(undefined);
   const shutdownStarted = useRef(false);
@@ -1599,16 +1683,46 @@ export function App() {
         activeConversation.id,
         {
           voiceTurns: {
-            submit: input => {
+            submit: async input => {
               requireConversationOwnership();
               const policy = voiceWorkspace.current;
+              let attachmentIds = pendingAttachmentsRef.current.map(a => a.id);
+              if (attachmentIds.length > 0) {
+                setPendingAttachments([]);
+              } else if (
+                voiceAutoScreenRef.current
+                && shouldAutoAttachScreenForVoice(input.text)
+                && typeof window.jarvis.captureScreen === "function"
+                && typeof window.jarvis.uploadAttachment === "function"
+              ) {
+                try {
+                  const captured = await window.jarvis.captureScreen({ hideWindow: false });
+                  if (captured.ok) {
+                    const uploaded = await window.jarvis.uploadAttachment({
+                      fileName: captured.fileName,
+                      contentType: captured.contentType,
+                      base64Data: captured.base64Data,
+                      conversationId
+                    }) as { id?: string };
+                    if (uploaded?.id) {
+                      attachmentIds = [uploaded.id];
+                    }
+                  } else if (captured.errorCode === "screen_permission_denied") {
+                    setScreenPermissionDenied(true);
+                  }
+                } catch {
+                  // Best-effort screen capture must never block voice turn submission.
+                }
+              }
+
               return window.jarvis.sendTextTurn!({
                 conversationId, realtimeSessionId: input.sessionId, clientRequestId: input.itemId,
                 text: input.text, idempotencyKey: input.itemId, preferredDeviceId: activeDevice.deviceId,
                 allowedRoots: policy.workspaceRoot ? [policy.workspaceRoot] : [],
                 allowWriteFiles: Boolean(policy.workspaceRoot) && policy.allowWriteFiles,
                 allowRunCommands: Boolean(policy.workspaceRoot) && policy.allowRunCommands,
-                allowNetwork: false
+                allowNetwork: false,
+                ...(attachmentIds.length > 0 ? { attachmentIds } : {})
               });
             },
             get: turnId => window.jarvis.getVoiceTurn(conversationId, turnId),
@@ -2086,15 +2200,802 @@ export function App() {
     }
   }
 
+  async function refreshMcpServers(): Promise<void> {
+    if (typeof window.jarvis.listMcpServers !== "function") {
+      return;
+    }
+    try {
+      const response = await window.jarvis.listMcpServers() as { items?: SettingsMcpServer[] } | null;
+      if (response && Array.isArray(response.items)) {
+        setMcpServers(response.items);
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    }
+  }
+
+  async function saveMcpServer(input: SettingsMcpUpsertInput): Promise<boolean> {
+    setMcpBusy(true);
+    setMcpNotice(undefined);
+    try {
+      if (input.serverId && typeof window.jarvis.updateMcpServer === "function") {
+        await window.jarvis.updateMcpServer({
+          serverId: input.serverId,
+          name: input.name,
+          transport: input.transport,
+          enabled: input.enabled,
+          command: input.command,
+          args: input.args,
+          env: input.env,
+          endpointUrl: input.endpointUrl,
+          headers: input.headers,
+          toolPolicy: input.toolPolicy,
+          timeoutSeconds: input.timeoutSeconds
+        });
+        setMcpNotice(`已更新 MCP 服务「${input.name}」。`);
+      } else if (typeof window.jarvis.createMcpServer === "function") {
+        await window.jarvis.createMcpServer({
+          name: input.name,
+          transport: input.transport,
+          enabled: input.enabled,
+          command: input.command,
+          args: input.args,
+          env: input.env,
+          endpointUrl: input.endpointUrl,
+          headers: input.headers,
+          toolPolicy: input.toolPolicy,
+          timeoutSeconds: input.timeoutSeconds
+        });
+        setMcpNotice(`已添加 MCP 服务「${input.name}」。`);
+      }
+      await refreshMcpServers();
+      return true;
+    } catch (reason) {
+      setMcpNotice(`保存失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function deleteMcpServer(serverId: string): Promise<void> {
+    if (typeof window.jarvis.deleteMcpServer !== "function") {
+      return;
+    }
+    setMcpBusy(true);
+    setMcpNotice(undefined);
+    try {
+      await window.jarvis.deleteMcpServer(serverId);
+      setMcpTestResults(prev => {
+        const next = { ...prev };
+        delete next[serverId];
+        return next;
+      });
+      await refreshMcpServers();
+      setMcpNotice("已删除该 MCP 服务。");
+    } catch (reason) {
+      setMcpNotice(`删除失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function testMcpServer(serverId: string): Promise<void> {
+    if (typeof window.jarvis.testMcpServer !== "function") {
+      return;
+    }
+    setMcpBusy(true);
+    setMcpNotice(undefined);
+    try {
+      const result = await window.jarvis.testMcpServer(serverId) as SettingsMcpTestResult;
+      setMcpTestResults(prev => ({ ...prev, [serverId]: result }));
+      setMcpNotice(
+        result.succeeded
+          ? `连接成功：发现 ${result.tools.length} 个工具。`
+          : `连接测试失败：${result.error ?? "未知错误"}`
+      );
+    } catch (reason) {
+      setMcpNotice(`连接测试失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function refreshExternalActions(): Promise<void> {
+    if (typeof window.jarvis.listExternalActions !== "function") {
+      return;
+    }
+    try {
+      const response = await window.jarvis.listExternalActions() as {
+        items?: Array<{ id: string; actionKind: string; provider: string; summary: string; status: string; payloadJson?: string | null }>;
+      } | null;
+      if (response && Array.isArray(response.items)) {
+        setExternalActions(response.items.filter(item => item.status === "pending"));
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    }
+  }
+
+  function formatExternalActionPreview(payloadJson?: string | null): string | null {
+    if (!payloadJson) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
+      if (typeof parsed.scriptContent === "string") {
+        const secrets = Array.isArray(parsed.requiredSecrets) && parsed.requiredSecrets.length > 0
+          ? `# Secrets: ${parsed.requiredSecrets.join(", ")}\n`
+          : "";
+        return `${secrets}${parsed.scriptContent}`;
+      }
+      return JSON.stringify(parsed, null, 2);
+    } catch {
+      return payloadJson;
+    }
+  }
+
+  async function decideExternalAction(actionId: string, decision: "approve" | "reject", trustSkill = false): Promise<void> {
+    const fn = decision === "approve" ? window.jarvis.approveExternalAction : window.jarvis.rejectExternalAction;
+    if (typeof fn !== "function") {
+      return;
+    }
+    setBusyExternalActionIds(prev => new Set(prev).add(actionId));
+    try {
+      if (decision === "approve" && window.jarvis.approveExternalAction) {
+        await window.jarvis.approveExternalAction(actionId, trustSkill);
+      } else {
+        await fn(actionId);
+      }
+      await refreshExternalActions();
+      if (trustSkill) {
+        await refreshSkills();
+      }
+      await refreshFeed(conversationRef.current?.id);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setBusyExternalActionIds(prev => {
+        const next = new Set(prev);
+        next.delete(actionId);
+        return next;
+      });
+    }
+  }
+
+  async function refreshRoutines(): Promise<void> {
+    if (typeof window.jarvis.listRoutines !== "function") {
+      return;
+    }
+    try {
+      const response = await window.jarvis.listRoutines() as { items?: SettingsRoutineItem[] } | null;
+      if (response && Array.isArray(response.items)) {
+        setRoutines(response.items);
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    }
+  }
+
+  async function saveRoutine(input: SettingsRoutineUpsertInput): Promise<boolean> {
+    setRoutinesBusy(true);
+    setRoutinesNotice(undefined);
+    try {
+      if (input.routineId && typeof window.jarvis.updateRoutine === "function") {
+        await window.jarvis.updateRoutine({
+          routineId: input.routineId,
+          name: input.name,
+          actionKind: input.actionKind,
+          scheduleKind: input.scheduleKind,
+          prompt: input.prompt,
+          hourOfDay: input.hourOfDay,
+          minuteOfHour: input.minuteOfHour,
+          dayOfWeek: input.dayOfWeek,
+          intervalMinutes: input.intervalMinutes,
+          enabled: input.enabled
+        });
+        setRoutinesNotice(`已更新定时例程「${input.name}」。`);
+      } else if (typeof window.jarvis.createRoutine === "function") {
+        await window.jarvis.createRoutine({
+          name: input.name,
+          actionKind: input.actionKind,
+          scheduleKind: input.scheduleKind,
+          prompt: input.prompt,
+          hourOfDay: input.hourOfDay,
+          minuteOfHour: input.minuteOfHour,
+          dayOfWeek: input.dayOfWeek,
+          intervalMinutes: input.intervalMinutes,
+          enabled: input.enabled
+        });
+        setRoutinesNotice(`已创建定时例程「${input.name}」。`);
+      }
+      await refreshRoutines();
+      return true;
+    } catch (reason) {
+      setRoutinesNotice(`保存失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setRoutinesBusy(false);
+    }
+  }
+
+  async function deleteRoutine(routineId: string): Promise<void> {
+    if (typeof window.jarvis.deleteRoutine !== "function") {
+      return;
+    }
+    setRoutinesBusy(true);
+    setRoutinesNotice(undefined);
+    try {
+      await window.jarvis.deleteRoutine(routineId);
+      await refreshRoutines();
+      setRoutinesNotice("已删除该定时例程。");
+    } catch (reason) {
+      setRoutinesNotice(`删除失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setRoutinesBusy(false);
+    }
+  }
+
+  async function runRoutineNow(routineId: string): Promise<void> {
+    if (typeof window.jarvis.runRoutineNow !== "function") {
+      return;
+    }
+    setRoutinesBusy(true);
+    setRoutinesNotice("正在执行定时例程…");
+    try {
+      const result = await window.jarvis.runRoutineNow(routineId) as { succeeded?: boolean; error?: string } | null;
+      await refreshRoutines();
+      await refreshFeed(conversationRef.current?.id);
+      setRoutinesNotice(result?.succeeded ? "执行完成，已推送简报通知。" : `执行失败：${result?.error ?? "未知错误"}`);
+    } catch (reason) {
+      setRoutinesNotice(`执行失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setRoutinesBusy(false);
+    }
+  }
+
+  async function refreshMemoryFacts(query?: string): Promise<void> {
+    if (typeof window.jarvis.listMemoryFacts !== "function") {
+      return;
+    }
+    setMemoryBusy(true);
+    try {
+      const response = await window.jarvis.listMemoryFacts(query) as { items?: SettingsMemoryItem[] } | null;
+      if (response && Array.isArray(response.items)) {
+        setMemoryFacts(response.items);
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
+
+  async function retractMemoryFact(memoryId: string): Promise<void> {
+    if (typeof window.jarvis.retractMemoryFact !== "function") {
+      return;
+    }
+    setMemoryBusy(true);
+    try {
+      await window.jarvis.retractMemoryFact(memoryId);
+      await refreshMemoryFacts(memoryQuery);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
+
+  async function refreshProjectProfiles(): Promise<void> {
+    if (typeof window.jarvis.listProjectProfiles !== "function") {
+      return;
+    }
+    try {
+      const response = await window.jarvis.listProjectProfiles() as { items?: SettingsProjectProfileItem[] } | null;
+      if (response && Array.isArray(response.items)) {
+        setProjectProfiles(response.items);
+        if (!workspaceRoot) {
+          const def = response.items.find(p => p.isDefault);
+          if (def) {
+            setWorkspaceRoot(def.rootPath);
+            setAllowWriteFiles(def.allowWriteFiles);
+            setAllowRunCommands(def.allowRunCommands);
+          }
+        }
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    }
+  }
+
+  async function saveProjectProfile(input: SettingsProjectProfileUpsertInput): Promise<boolean> {
+    setProjectProfilesBusy(true);
+    setProjectProfilesNotice(undefined);
+    try {
+      if (input.profileId && typeof window.jarvis.updateProjectProfile === "function") {
+        await window.jarvis.updateProjectProfile({
+          profileId: input.profileId,
+          name: input.name,
+          rootPath: input.rootPath,
+          description: input.description,
+          allowWriteFiles: input.allowWriteFiles,
+          allowRunCommands: input.allowRunCommands,
+          allowNetwork: input.allowNetwork,
+          isDefault: input.isDefault
+        });
+        setProjectProfilesNotice(`已更新项目预设「${input.name}」。`);
+      } else if (typeof window.jarvis.createProjectProfile === "function") {
+        await window.jarvis.createProjectProfile({
+          name: input.name,
+          rootPath: input.rootPath,
+          description: input.description,
+          allowWriteFiles: input.allowWriteFiles,
+          allowRunCommands: input.allowRunCommands,
+          allowNetwork: input.allowNetwork,
+          isDefault: input.isDefault
+        });
+        setProjectProfilesNotice(`已添加项目预设「${input.name}」。`);
+      }
+      await refreshProjectProfiles();
+      return true;
+    } catch (reason) {
+      setProjectProfilesNotice(`保存失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setProjectProfilesBusy(false);
+    }
+  }
+
+  async function deleteProjectProfile(profileId: string): Promise<void> {
+    if (typeof window.jarvis.deleteProjectProfile !== "function") {
+      return;
+    }
+    setProjectProfilesBusy(true);
+    setProjectProfilesNotice(undefined);
+    try {
+      await window.jarvis.deleteProjectProfile(profileId);
+      await refreshProjectProfiles();
+      setProjectProfilesNotice("已删除该项目预设。");
+    } catch (reason) {
+      setProjectProfilesNotice(`删除失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setProjectProfilesBusy(false);
+    }
+  }
+
+  function applyProjectProfile(profile: SettingsProjectProfileItem): void {
+    setWorkspaceRoot(profile.rootPath);
+    setAllowWriteFiles(profile.allowWriteFiles);
+    setAllowRunCommands(profile.allowRunCommands);
+    setProjectProfilesNotice(`已切换当前工作区为「${profile.name}」（${profile.rootPath}）。`);
+  }
+
+  async function uploadAttachmentBase64(input: {
+    fileName: string;
+    contentType: string;
+    base64Data: string;
+  }): Promise<void> {
+    if (typeof window.jarvis.uploadAttachment !== "function") {
+      return;
+    }
+    setAttachmentUploading(true);
+    setError(undefined);
+    try {
+      const uploaded = await window.jarvis.uploadAttachment({
+        fileName: input.fileName || "pasted-image.png",
+        contentType: input.contentType || "application/octet-stream",
+        base64Data: input.base64Data,
+        conversationId: conversationRef.current?.id ?? null
+      }) as { id: string; fileName: string; contentType: string; isImage: boolean };
+      setPendingAttachments(prev => [...prev.slice(-7), {
+        id: uploaded.id,
+        fileName: uploaded.fileName,
+        contentType: uploaded.contentType,
+        isImage: uploaded.isImage,
+        ...(uploaded.isImage && input.base64Data.startsWith("data:image/") ? { previewDataUrl: input.base64Data } : {})
+      }]);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setAttachmentUploading(false);
+    }
+  }
+
+  async function uploadAttachmentFile(file: File): Promise<void> {
+    if (typeof window.jarvis.uploadAttachment !== "function") {
+      return;
+    }
+    const dataUrl = await new Promise<string>((resolveRead, rejectRead) => {
+      const reader = new FileReader();
+      reader.onload = () => resolveRead(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => rejectRead(new Error("读取附件失败"));
+      reader.readAsDataURL(file);
+    });
+    await uploadAttachmentBase64({
+      fileName: file.name || "pasted-image.png",
+      contentType: file.type || "application/octet-stream",
+      base64Data: dataUrl
+    });
+  }
+
+  function handleCaptureError(errorCode?: string): void {
+    if (errorCode === "screen_permission_denied") {
+      setScreenPermissionDenied(true);
+      setError("需要 macOS 屏幕录制权限才能截取屏幕或窗口，请在系统设置中授权后重试。");
+      return;
+    }
+    setError("截屏失败，请确认屏幕或窗口可用后重试。");
+  }
+
+  async function captureScreenNow(sourceId?: string): Promise<void> {
+    if (typeof window.jarvis.captureScreen !== "function") {
+      return;
+    }
+    setCaptureBusy(true);
+    setCapturePickerOpen(false);
+    setScreenPermissionDenied(false);
+    setError(undefined);
+    try {
+      const result = await window.jarvis.captureScreen({
+        ...(sourceId ? { sourceId } : {}),
+        hideWindow: !sourceId
+      });
+      if (!result.ok) {
+        handleCaptureError(result.errorCode);
+        return;
+      }
+      await uploadAttachmentBase64({
+        fileName: result.fileName,
+        contentType: result.contentType,
+        base64Data: result.base64Data
+      });
+      composerInputRef.current?.focus();
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setCaptureBusy(false);
+    }
+  }
+
+  async function openCaptureSourcePicker(): Promise<void> {
+    if (typeof window.jarvis.listCaptureSources !== "function") {
+      return;
+    }
+    setCaptureBusy(true);
+    setScreenPermissionDenied(false);
+    setError(undefined);
+    try {
+      const result = await window.jarvis.listCaptureSources();
+      if (!result.ok) {
+        handleCaptureError(result.errorCode);
+        return;
+      }
+      setCaptureSources(result.sources);
+      setCapturePickerOpen(true);
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    } finally {
+      setCaptureBusy(false);
+    }
+  }
+
+  async function refreshShortcuts(): Promise<void> {
+    if (typeof window.jarvis.getShortcuts !== "function") {
+      return;
+    }
+    setShortcutBusy(true);
+    try {
+      const next = await window.jarvis.getShortcuts();
+      setShortcutStatus(next);
+    } catch (reason) {
+      setShortcutNotice(desktopActionMessage(reason));
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function saveShortcuts(input: SettingsShortcutUpdateInput): Promise<boolean> {
+    if (typeof window.jarvis.updateShortcuts !== "function") {
+      return false;
+    }
+    setShortcutBusy(true);
+    setShortcutNotice(undefined);
+    try {
+      const next = await window.jarvis.updateShortcuts(input);
+      setShortcutStatus(next);
+      const anyFailed = next.config.enabled && (
+        !next.registered.toggleWindow
+        || !next.registered.captureScreen
+        || !next.registered.pasteClipboard
+      );
+      setShortcutNotice(
+        anyFailed
+          ? "快捷键已保存，但部分组合键可能与其他应用冲突未能注册。"
+          : "全局快捷键已保存并生效。"
+      );
+      return true;
+    } catch (reason) {
+      setShortcutNotice(desktopActionMessage(reason));
+      return false;
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function openScreenRecordingSettings(): Promise<void> {
+    if (typeof window.jarvis.openScreenRecordingSettings !== "function") {
+      return;
+    }
+    try {
+      await window.jarvis.openScreenRecordingSettings();
+    } catch {
+      // Best-effort OS settings launch.
+    }
+  }
+
+  async function refreshSkills(): Promise<void> {
+    if (typeof window.jarvis.listSkills !== "function") {
+      return;
+    }
+    setSkillsBusy(true);
+    try {
+      const response = await window.jarvis.listSkills() as { items?: SettingsSkillItem[] };
+      setSkills(response.items ?? []);
+    } catch (reason) {
+      setSkillsNotice(desktopActionMessage(reason));
+    } finally {
+      setSkillsBusy(false);
+    }
+  }
+
+  async function saveSkill(input: SettingsSkillUpsertInput): Promise<boolean> {
+    setSkillsBusy(true);
+    setSkillsNotice(undefined);
+    try {
+      if (input.skillId && typeof window.jarvis.updateSkill === "function") {
+        await window.jarvis.updateSkill({
+          skillId: input.skillId,
+          slug: input.slug,
+          title: input.title,
+          description: input.description,
+          instructionsMarkdown: input.instructionsMarkdown,
+          runtimeKind: input.runtimeKind,
+          scriptContent: input.scriptContent,
+          requiredSecrets: input.requiredSecrets,
+          trustMode: input.trustMode,
+          enabled: input.enabled
+        });
+      } else if (typeof window.jarvis.createSkill === "function") {
+        await window.jarvis.createSkill(input);
+      }
+      await refreshSkills();
+      setSkillsNotice(`技能「${input.title}」已保存。`);
+      return true;
+    } catch (reason) {
+      setSkillsNotice(desktopActionMessage(reason));
+      return false;
+    } finally {
+      setSkillsBusy(false);
+    }
+  }
+
+  async function deleteSkill(skillId: string): Promise<void> {
+    if (typeof window.jarvis.deleteSkill !== "function") {
+      return;
+    }
+    setSkillsBusy(true);
+    setSkillsNotice(undefined);
+    try {
+      await window.jarvis.deleteSkill(skillId);
+      await refreshSkills();
+      setSkillsNotice("技能已删除。");
+    } catch (reason) {
+      setSkillsNotice(desktopActionMessage(reason));
+    } finally {
+      setSkillsBusy(false);
+    }
+  }
+
+  async function runSkillNow(skillId: string): Promise<void> {
+    if (typeof window.jarvis.runSkill !== "function") {
+      return;
+    }
+    setSkillsBusy(true);
+    setSkillsNotice(undefined);
+    try {
+      const result = await window.jarvis.runSkill({ skillId }) as SettingsSkillRunResult;
+      setSkillRunResults(prev => ({ ...prev, [skillId]: result }));
+      await refreshSkills();
+    } catch (reason) {
+      setSkillsNotice(desktopActionMessage(reason));
+    } finally {
+      setSkillsBusy(false);
+    }
+  }
+
+  async function refreshSecrets(): Promise<void> {
+    if (typeof window.jarvis.listSecrets !== "function") {
+      return;
+    }
+    setSecretsBusy(true);
+    try {
+      const response = await window.jarvis.listSecrets() as { items?: SettingsSecretItem[] };
+      setSecrets(response.items ?? []);
+    } catch (reason) {
+      setSecretsNotice(desktopActionMessage(reason));
+    } finally {
+      setSecretsBusy(false);
+    }
+  }
+
+  async function saveSecret(input: SettingsSecretUpsertInput): Promise<boolean> {
+    if (typeof window.jarvis.upsertSecret !== "function") {
+      return false;
+    }
+    setSecretsBusy(true);
+    setSecretsNotice(undefined);
+    try {
+      await window.jarvis.upsertSecret(input);
+      await refreshSecrets();
+      setSecretsNotice(`密钥「${input.name}」已加密保存。`);
+      return true;
+    } catch (reason) {
+      setSecretsNotice(desktopActionMessage(reason));
+      return false;
+    } finally {
+      setSecretsBusy(false);
+    }
+  }
+
+  async function deleteSecret(name: string): Promise<void> {
+    if (typeof window.jarvis.deleteSecret !== "function") {
+      return;
+    }
+    setSecretsBusy(true);
+    setSecretsNotice(undefined);
+    try {
+      await window.jarvis.deleteSecret(name);
+      await refreshSecrets();
+      setSecretsNotice(`密钥「${name}」已删除。`);
+    } catch (reason) {
+      setSecretsNotice(desktopActionMessage(reason));
+    } finally {
+      setSecretsBusy(false);
+    }
+  }
+
+  async function removePendingAttachment(attachmentId: string): Promise<void> {
+    setPendingAttachments(prev => prev.filter(item => item.id !== attachmentId));
+    if (typeof window.jarvis.deleteAttachment === "function") {
+      try {
+        await window.jarvis.deleteAttachment(attachmentId);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
+
+  async function handleComposerPaste(event: React.ClipboardEvent<HTMLInputElement>): Promise<void> {
+    const items = event.clipboardData?.items;
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            event.preventDefault();
+            await uploadAttachmentFile(file);
+            return;
+          }
+        }
+      }
+      const hasText = event.clipboardData?.getData("text/plain");
+      if (hasText && hasText.length > 0) {
+        return;
+      }
+    }
+
+    if (typeof window.jarvis.readClipboardPayload === "function") {
+      const payload = await window.jarvis.readClipboardPayload();
+      if (payload.kind === "image") {
+        event.preventDefault();
+        await uploadAttachmentBase64({
+          fileName: payload.fileName,
+          contentType: payload.contentType,
+          base64Data: payload.base64Data
+        });
+      }
+    }
+  }
+
+  async function pasteClipboardContext(): Promise<void> {
+    if (typeof window.jarvis.readClipboardPayload === "function") {
+      try {
+        const payload = await window.jarvis.readClipboardPayload();
+        if (payload.kind === "image") {
+          await uploadAttachmentBase64({
+            fileName: payload.fileName,
+            contentType: payload.contentType,
+            base64Data: payload.base64Data
+          });
+          if (payload.text && payload.text.trim().length > 0) {
+            setDraft(prev => prev.trim().length > 0 ? prev : payload.text!.trim());
+          }
+          composerInputRef.current?.focus();
+          return;
+        }
+        if (payload.kind === "text" && payload.text.trim().length > 0) {
+          setDraft(prev => prev.trim().length > 0 ? `${prev}\n\n${payload.text.trim()}` : payload.text.trim());
+          composerInputRef.current?.focus();
+          return;
+        }
+      } catch (reason) {
+        setError(desktopActionMessage(reason));
+        return;
+      }
+    }
+
+    if (typeof window.jarvis.readClipboardText !== "function") {
+      return;
+    }
+    try {
+      const { text } = await window.jarvis.readClipboardText();
+      if (text && text.trim().length > 0) {
+        setDraft(prev => prev.trim().length > 0 ? `${prev}\n\n${text.trim()}` : text.trim());
+      }
+    } catch (reason) {
+      setError(desktopActionMessage(reason));
+    }
+  }
+
   useEffect(() => {
     void refreshEmailAccounts();
     void refreshEmailMonitor();
+    void refreshMcpServers();
+    void refreshExternalActions();
+    void refreshRoutines();
+    void refreshMemoryFacts();
+    void refreshProjectProfiles();
+    void refreshShortcuts();
+    void refreshSkills();
+    void refreshSecrets();
     const handleFocus = (): void => {
       void refreshEmailAccounts();
       void refreshEmailMonitor();
+      void refreshShortcuts();
     };
     window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
+    const unsubscribeQuickAction = typeof window.jarvis.onQuickAction === "function"
+      ? window.jarvis.onQuickAction(payload => {
+        setActiveView("workspace");
+        setActiveNav("assistant");
+        if (payload.action === "focusComposer") {
+          requestAnimationFrame(() => composerInputRef.current?.focus());
+          return;
+        }
+        if (payload.action === "pasteClipboard") {
+          void pasteClipboardContext();
+          return;
+        }
+        if (payload.action === "captureError") {
+          handleCaptureError(payload.errorCode);
+          return;
+        }
+        if (payload.action === "attachCapturedImage" && payload.base64Data) {
+          setScreenPermissionDenied(false);
+          void uploadAttachmentBase64({
+            fileName: payload.fileName ?? "screenshot.png",
+            contentType: payload.contentType ?? "image/png",
+            base64Data: payload.base64Data
+          }).then(() => {
+            requestAnimationFrame(() => composerInputRef.current?.focus());
+          });
+        }
+      })
+      : undefined;
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      unsubscribeQuickAction?.();
+    };
   }, []);
 
   async function selectWorkspaceDirectory(): Promise<void> {
@@ -2113,7 +3014,9 @@ export function App() {
 
   async function sendTyped(overrideText?: string): Promise<void> {
     const isDirectPrompt = typeof overrideText === "string";
-    const text = (isDirectPrompt ? overrideText : draft).trim();
+    const rawText = (isDirectPrompt ? overrideText : draft).trim();
+    const sentAttachmentIds = !isDirectPrompt ? pendingAttachments.map(a => a.id) : [];
+    const text = rawText || (sentAttachmentIds.length > 0 ? "请分析这张截图/附件，说明关键信息并给出处理建议。" : "");
     if (!text || textTurnInFlight) {
       return;
     }
@@ -2196,6 +3099,7 @@ export function App() {
     const sentAtMs = Date.now();
     if (!isDirectPrompt) {
       setDraft("");
+      setPendingAttachments([]);
     }
     setError(undefined);
     setPendingNowMs(sentAtMs);
@@ -2219,6 +3123,7 @@ export function App() {
         allowWriteFiles: Boolean(workspaceRoot) && allowWriteFiles,
         allowRunCommands: Boolean(workspaceRoot) && allowRunCommands,
         allowNetwork: false,
+        ...(sentAttachmentIds.length > 0 ? { attachmentIds: sentAttachmentIds } : {}),
         idempotencyKey: crypto.randomUUID()
       });
       if (!ownsActiveConversation()) {
@@ -2604,6 +3509,12 @@ export function App() {
               themePreference={themePreference}
               resolvedTheme={resolvedTheme}
               onThemePreferenceChange={updateThemePreference}
+              shortcutStatus={shortcutStatus}
+              shortcutBusy={shortcutBusy}
+              shortcutNotice={shortcutNotice}
+              onRefreshShortcuts={() => void refreshShortcuts()}
+              onSaveShortcuts={input => saveShortcuts(input)}
+              onOpenScreenRecordingSettings={() => void openScreenRecordingSettings()}
               emailAccounts={emailAccounts}
               emailBusyProvider={emailBusyProvider}
               emailNotice={emailNotice}
@@ -2619,6 +3530,48 @@ export function App() {
               onDisconnectEmailAccount={provider => void disconnectEmailAccount(provider)}
               onSaveEmailMonitorSettings={patch => void saveEmailMonitorSettings(patch)}
               onRunEmailMonitorNow={() => void runEmailMonitorNow()}
+              mcpServers={mcpServers}
+              mcpBusy={mcpBusy}
+              mcpNotice={mcpNotice}
+              mcpTestResults={mcpTestResults}
+              onRefreshMcpServers={() => void refreshMcpServers()}
+              onSaveMcpServer={input => saveMcpServer(input)}
+              onDeleteMcpServer={serverId => void deleteMcpServer(serverId)}
+              onTestMcpServer={serverId => void testMcpServer(serverId)}
+              skills={skills}
+              skillsBusy={skillsBusy}
+              skillsNotice={skillsNotice}
+              skillRunResults={skillRunResults}
+              secrets={secrets}
+              secretsBusy={secretsBusy}
+              secretsNotice={secretsNotice}
+              onRefreshSkills={() => void refreshSkills()}
+              onSaveSkill={input => saveSkill(input)}
+              onDeleteSkill={skillId => void deleteSkill(skillId)}
+              onRunSkill={skillId => void runSkillNow(skillId)}
+              onRefreshSecrets={() => void refreshSecrets()}
+              onSaveSecret={input => saveSecret(input)}
+              onDeleteSecret={name => void deleteSecret(name)}
+              routines={routines}
+              routinesBusy={routinesBusy}
+              routinesNotice={routinesNotice}
+              onRefreshRoutines={() => void refreshRoutines()}
+              onSaveRoutine={input => saveRoutine(input)}
+              onDeleteRoutine={routineId => void deleteRoutine(routineId)}
+              onRunRoutineNow={routineId => void runRoutineNow(routineId)}
+              memoryFacts={memoryFacts}
+              memoryBusy={memoryBusy}
+              memoryQuery={memoryQuery}
+              onMemoryQueryChange={setMemoryQuery}
+              onRefreshMemoryFacts={q => void refreshMemoryFacts(q)}
+              onRetractMemoryFact={memoryId => void retractMemoryFact(memoryId)}
+              projectProfiles={projectProfiles}
+              projectProfilesBusy={projectProfilesBusy}
+              projectProfilesNotice={projectProfilesNotice}
+              onRefreshProjectProfiles={() => void refreshProjectProfiles()}
+              onSaveProjectProfile={input => saveProjectProfile(input)}
+              onDeleteProjectProfile={profileId => void deleteProjectProfile(profileId)}
+              onApplyProjectProfile={applyProjectProfile}
               workspaceRoot={workspaceRoot}
               allowWriteFiles={allowWriteFiles}
               allowRunCommands={allowRunCommands}
@@ -2643,6 +3596,15 @@ export function App() {
               recentConversations={recentConversations}
               onConnectVoice={() => void requestConnect()}
               onDisconnectVoice={() => void requestDisconnect()}
+              voiceAutoScreen={voiceAutoScreen}
+              onVoiceAutoScreenChange={next => {
+                setVoiceAutoScreen(next);
+                try {
+                  localStorage.setItem("jarvis:voice-auto-screen", String(next));
+                } catch {
+                  // Ignore storage errors.
+                }
+              }}
               onCreateConversation={() => {
                 setActiveView("workspace");
                 setActiveNav("conversation");
@@ -2902,14 +3864,85 @@ export function App() {
               </div>
 
               <footer className="composer-wrap">
-                <div className="composer-dock">
+                {screenPermissionDenied ? (
+                  <div className="capture-permission-banner" role="alert">
+                    <span>需要屏幕录制权限才能截取屏幕或应用窗口。</span>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <Button size="small" type="primary" onClick={() => void openScreenRecordingSettings()}>
+                        打开系统设置
+                      </Button>
+                      <Button size="small" onClick={() => setScreenPermissionDenied(false)}>
+                        关闭
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+                <div
+                  className={`composer-dock ${dragOverComposer ? "is-drag-over" : ""}`}
+                  onDragOver={event => {
+                    if (event.dataTransfer?.types.includes("Files")) {
+                      event.preventDefault();
+                      setDragOverComposer(true);
+                    }
+                  }}
+                  onDragLeave={() => setDragOverComposer(false)}
+                  onDrop={event => {
+                    event.preventDefault();
+                    setDragOverComposer(false);
+                    const files = Array.from(event.dataTransfer?.files ?? []).slice(0, 4);
+                    for (const file of files) {
+                      void uploadAttachmentFile(file);
+                    }
+                  }}
+                >
+                  {pendingAttachments.length > 0 ? (
+                    <div className="pending-attachments-row">
+                      {pendingAttachments.map(att => (
+                        <span key={att.id} className="pending-attachment-chip">
+                          {att.isImage && att.previewDataUrl ? (
+                            <img
+                              src={att.previewDataUrl}
+                              alt={att.fileName}
+                              className="pending-attachment-thumb"
+                            />
+                          ) : (
+                            <span>{att.isImage ? "🖼️" : "📄"}</span>
+                          )}
+                          <span className="pending-attachment-name">{att.fileName}</span>
+                          <button
+                            type="button"
+                            aria-label={`移除附件 ${att.fileName}`}
+                            className="pending-attachment-remove"
+                            onClick={() => void removePendingAttachment(att.id)}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   <form className="composer" onSubmit={event => { event.preventDefault(); void sendTyped(); }}>
                     <input
+                      ref={attachmentFileInputRef}
+                      type="file"
+                      style={{ display: "none" }}
+                      accept="image/*,.pdf,.txt,.md,.json,.csv,.xml,.ts,.tsx,.js,.cs,.py,.yaml,.yml,.log"
+                      onChange={event => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file) {
+                          void uploadAttachmentFile(file);
+                        }
+                      }}
+                    />
+                    <input
+                      ref={composerInputRef}
                       aria-label="Typed message"
                       data-testid="phase9b-fixture-input"
                       value={draft}
                       onChange={event => setDraft(event.target.value)}
-                      placeholder="直接下达指令或输入 /task 派发后台任务…"
+                      onPaste={event => void handleComposerPaste(event)}
+                      placeholder="直接下达指令、拖拽或粘贴截图（⌘⇧A 截屏）…"
                     />
                     <button
                       className={`composer-mic ${!muted ? "is-listening" : ""}`}
@@ -2930,7 +3963,7 @@ export function App() {
                         connectGate.current?.isRunning ?? false,
                         textTurnInFlight,
                         typeof window.jarvis.sendTextTurn === "function"
-                      ) || !draft.trim()}
+                      ) || (!draft.trim() && pendingAttachments.length === 0)}
                       aria-label="发送文字"
                     >
                       <Icon name="send" size={17} />
@@ -2972,6 +4005,37 @@ export function App() {
                       <button
                         type="button"
                         className="toolbar-action"
+                        disabled={captureBusy || attachmentUploading}
+                        onClick={() => void captureScreenNow()}
+                      >
+                        {captureBusy ? "截屏中…" : "截屏"}
+                      </button>
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        disabled={captureBusy || attachmentUploading}
+                        onClick={() => void openCaptureSourcePicker()}
+                      >
+                        选窗口
+                      </button>
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        disabled={attachmentUploading}
+                        onClick={() => attachmentFileInputRef.current?.click()}
+                      >
+                        {attachmentUploading ? "上传中…" : "添加附件"}
+                      </button>
+                      <button
+                        type="button"
+                        className="toolbar-action"
+                        onClick={() => void pasteClipboardContext()}
+                      >
+                        贴入剪贴板
+                      </button>
+                      <button
+                        type="button"
+                        className="toolbar-action"
                         onClick={() => openSettings(workspaceRoot ? "workspace" : "email")}
                       >
                         {workspaceRoot ? `目录：${workspaceLabel(workspaceRoot)}` : "偏好设置"}
@@ -2979,6 +4043,33 @@ export function App() {
                     </div>
                   </div>
                 </div>
+                <Modal
+                  open={capturePickerOpen}
+                  title="选择要截取的屏幕或应用窗口"
+                  footer={null}
+                  width={680}
+                  onCancel={() => setCapturePickerOpen(false)}
+                >
+                  {captureSources.length > 0 ? (
+                    <div className="capture-picker-grid">
+                      {captureSources.map(source => (
+                        <button
+                          key={source.id}
+                          type="button"
+                          className="capture-source-card"
+                          onClick={() => void captureScreenNow(source.id)}
+                        >
+                          <img src={source.thumbnailDataUrl} alt={source.name} className="capture-source-thumb" />
+                          <span className="capture-source-label">
+                            {source.kind === "screen" ? "屏幕" : "窗口"} · {source.name}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ margin: 0, color: "var(--text-soft)" }}>暂无可截取的屏幕或窗口。</p>
+                  )}
+                </Modal>
                 <div className="composer-note">
                   <span>纯文本直接执行已就绪，输入 /task 任务描述 可直派后台任务</span>
                   <button type="button" onClick={() => controller.current?.interrupt()} disabled={status !== "connected"}>
@@ -3007,9 +4098,9 @@ export function App() {
           <section className="action-section approvals-section" id="approval-panel" aria-label="Approval Requests">
             <div className="action-section-title">
               <h3>待审批</h3>
-              <span className={approvals.length > 0 ? "is-alert" : ""}>{approvals.length}</span>
+              <span className={(approvals.length + externalActions.length) > 0 ? "is-alert" : ""}>{approvals.length + externalActions.length}</span>
             </div>
-            {approvals.length > 0 ? (
+            {(approvals.length > 0 || externalActions.length > 0) ? (
               <div className="approval-list">
                 {approvals.map((approval, approvalIndex) => {
                   const approveState = getActionState(`approval-approve:${approval.id}`);
@@ -3050,6 +4141,75 @@ export function App() {
                         </button>
                       </div>
                       <ActionFeedback state={approveState ?? denyState} />
+                    </article>
+                  );
+                })}
+                {externalActions.map(action => {
+                  const busy = busyExternalActionIds.has(action.id);
+                  const expanded = expandedExternalActionIds.has(action.id);
+                  const preview = formatExternalActionPreview(action.payloadJson);
+                  return (
+                    <article className="approval-item" key={`ext-${action.id}`}>
+                      <div className="approval-heading">
+                        <span><Icon name="approvals" size={18} /></span>
+                        <div>
+                          <strong>{action.actionKind}</strong>
+                          <small>{action.provider.toUpperCase()} · 待确认外部写入</small>
+                        </div>
+                      </div>
+                      <p>{action.summary}</p>
+                      {preview ? (
+                        <div style={{ marginBottom: 8 }}>
+                          <button
+                            type="button"
+                            className="toolbar-action"
+                            onClick={() => {
+                              setExpandedExternalActionIds(prev => {
+                                const next = new Set(prev);
+                                if (next.has(action.id)) {
+                                  next.delete(action.id);
+                                } else {
+                                  next.add(action.id);
+                                }
+                                return next;
+                              });
+                            }}
+                          >
+                            {expanded ? "收起详情" : "查看详情/代码"}
+                          </button>
+                          {expanded ? (
+                            <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 6, fontSize: 11, maxHeight: 180, overflow: "auto", background: "rgba(128,128,128,0.12)" }}>
+                              {preview}
+                            </pre>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="approval-actions">
+                        <button
+                          className="approve-button"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void decideExternalAction(action.id, "approve", false)}
+                        >
+                          {busy ? "执行中…" : "批准执行"}
+                        </button>
+                        {action.actionKind === "skill.run" ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void decideExternalAction(action.id, "approve", true)}
+                          >
+                            批准并信任
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void decideExternalAction(action.id, "reject")}
+                        >
+                          拒绝
+                        </button>
+                      </div>
                     </article>
                   );
                 })}

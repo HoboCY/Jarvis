@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using Jarvis.Application.Actions;
 using Jarvis.Application.Email;
 using Jarvis.Contracts;
 using Microsoft.Extensions.AI;
@@ -13,7 +14,8 @@ namespace Jarvis.Infrastructure.Agent.Plugins;
 /// </summary>
 public sealed class EmailTriageToolPlugin(
     EmailToolService emailService,
-    EmailMonitorService monitorService) : IAgentToolPlugin
+    EmailMonitorService monitorService,
+    ExternalActionService actionService) : IAgentToolPlugin
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -217,41 +219,70 @@ public sealed class EmailTriageToolPlugin(
             description: "Mark one or more Outlook or Gmail emails as read in the remote mailbox.");
 
         var proposeEmailAction = AIFunctionFactory.Create(
-            (
+            async (
                 [Description("Mailbox provider: 'outlook' or 'gmail'.")] string provider,
                 [Description("Action type: archive, mark_read, move_folder, apply_label, or create_draft_reply.")] string actionType,
                 [Description("One or more provider messageIds affected by this proposed action.")] string[] messageIds,
                 [Description("Target folder or label name when actionType is move_folder or apply_label.")] string? targetFolderOrLabel = null,
                 [Description("Optional draft reply subject when actionType is create_draft_reply.")] string? draftSubject = null,
                 [Description("Optional short draft reply body preview when actionType is create_draft_reply.")] string? draftBodyPreview = null,
-                [Description("Concise explanation of why this action is recommended.")] string? reason = null) =>
+                [Description("Concise explanation of why this action is recommended.")] string? reason = null,
+                CancellationToken cancellationToken = default) =>
             {
                 if (!TryParseRequiredProvider(provider, out var parsedProvider))
                 {
                     return JsonSerializer.Serialize(new { accepted = false, error = "provider must be 'outlook' or 'gmail'." }, JsonOptions);
                 }
 
-                var proposal = EmailToolService.ProposeAction(new EmailProposedAction(
+                var proposedAction = new EmailProposedAction(
                     Provider: parsedProvider,
                     ActionType: actionType,
                     MessageIds: messageIds,
                     TargetFolderOrLabel: targetFolderOrLabel,
                     DraftSubject: draftSubject,
                     DraftBodyPreview: draftBodyPreview,
-                    Reason: reason ?? string.Empty));
+                    Reason: reason ?? string.Empty);
+
+                var proposal = EmailToolService.ProposeAction(proposedAction);
+                if (!proposal.Accepted)
+                {
+                    context.RecordAction(new TextAgentActionResult(
+                        "propose_email_action",
+                        false,
+                        Detail: proposal.Error));
+                    return JsonSerializer.Serialize(new
+                    {
+                        accepted = false,
+                        executed = false,
+                        requiresApproval = true,
+                        summary = string.Empty,
+                        error = proposal.Error
+                    }, JsonOptions);
+                }
+
+                var created = await actionService.CreateProposalAsync(
+                    context.Request.UserId,
+                    context.Request.ConversationId,
+                    actionKind: $"email.{actionType.Trim().ToLowerInvariant()}",
+                    provider: parsedProvider.ToString().ToLowerInvariant(),
+                    summary: proposal.Summary,
+                    payloadJson: JsonSerializer.Serialize(proposedAction, JsonOptions),
+                    createdByTurnKey: context.Request.TurnIdempotencyKey,
+                    cancellationToken: cancellationToken);
 
                 context.RecordAction(new TextAgentActionResult(
                     "propose_email_action",
-                    proposal.Accepted,
-                    Detail: proposal.Accepted ? proposal.Summary : proposal.Error));
+                    true,
+                    Detail: $"actionId={created.Id:D}; {proposal.Summary}"));
 
                 return JsonSerializer.Serialize(new
                 {
-                    accepted = proposal.Accepted,
+                    accepted = true,
                     executed = false,
-                    requiresApproval = proposal.RequiresApproval,
-                    summary = proposal.Summary,
-                    error = proposal.Error
+                    requiresApproval = true,
+                    actionId = created.Id,
+                    status = created.Status,
+                    summary = proposal.Summary
                 }, JsonOptions);
             },
             name: "propose_email_action",

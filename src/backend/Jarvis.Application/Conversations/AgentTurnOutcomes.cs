@@ -42,6 +42,22 @@ public static class AgentTurnOutcomes
         "cancel_task" => "好的，我帮你取消这个任务。",
         "remember_fact" => null,
         "upsert_reminder" or "list_reminders" or "complete_reminder" or "dismiss_reminder" => null,
+        "web_search" => "好的，我帮你上网查一下。",
+        "fetch_webpage" => "好的，我打开网页看一下。",
+        "list_calendar_events" or "find_free_slots" => "好的，我帮你查一下日程。",
+        "propose_calendar_event" => "好的，我来准备日程创建确认。",
+        "approve_pending_action" => "好的，我来执行你批准的操作。",
+        "reject_pending_action" or "list_pending_actions" => null,
+        "run_routine_now" => "好的，我来执行定时例程并生成简报。",
+        "list_routines" or "upsert_routine" or "delete_routine" => null,
+        "list_memories" or "search_memory" or "forget_fact" => null,
+        "list_project_profiles" => null,
+        "list_skills" or "read_skill" or "list_available_secrets" => null,
+        "save_skill" => "好的，我来整理并保存这个技能。",
+        "run_skill" => "好的，我来执行这个技能。",
+        "propose_script_run" => "好的，我来准备脚本执行确认。",
+        "propose_mcp_server" => "好的，我来准备 MCP 服务安装确认。",
+        _ when toolName is not null && toolName.StartsWith("mcp__", StringComparison.Ordinal) => "好的，我调用外部工具查一下。",
         _ when !string.IsNullOrWhiteSpace(toolName) => Acknowledgement,
         _ => null
     };
@@ -92,7 +108,7 @@ public static class AgentTurnOutcomes
     private static string CompletedSpeech(TextAgentRuntimeResult result)
     {
         var summary = string.IsNullOrWhiteSpace(result.SpokenSummary) ? null : result.SpokenSummary.Trim();
-        if (result.Actions.Any(a => a is { Type: "propose_email_action", Succeeded: true }))
+        if (result.Actions.Any(a => a is { Type: "propose_email_action" or "propose_calendar_event", Succeeded: true }))
             return summary ?? "操作建议已发到当前对话，等你确认。";
         if (result.Actions.Count == 0 && result.ReplyKind is VoiceReplyKind.Dialogue or VoiceReplyKind.NeedsInput)
             return summary ?? result.AssistantText;

@@ -1,12 +1,15 @@
 using System.ComponentModel;
 using System.Text.Json;
 using Jarvis.Application.Tasks;
+using Jarvis.Application.Workspaces;
 using Jarvis.Contracts;
 using Microsoft.Extensions.AI;
 
 namespace Jarvis.Infrastructure.Agent.Plugins;
 
-public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
+public sealed class TaskToolsPlugin(
+    TaskService taskService,
+    ProjectProfileService? projectProfileService = null) : IAgentToolPlugin
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -19,6 +22,7 @@ public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
                 [Description("Clear, actionable goal for the background task.")] string goal,
                 [Description("Optional expected output format or deliverable description.")] string? expectedOutput = null,
                 [Description("Required capabilities: deepReasoning, summary, structuredOutput, networkResearch, localFiles, writeFiles, runCommands.")] string[]? requiredCapabilities = null,
+                [Description("Optional saved project profile name to automatically use its pre-authorized workspace root and permissions.")] string? projectName = null,
                 CancellationToken cancellationToken = default) =>
             {
                 var requested = (requiredCapabilities ?? ["deepReasoning", "summary"])
@@ -32,8 +36,39 @@ public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
                     requested.Add("deepReasoning");
                 }
 
+                var allowedRoots = context.Request.AllowedRoots;
+                var allowWriteFiles = context.Request.AllowWriteFiles;
+                var allowRunCommands = context.Request.AllowRunCommands;
+                var allowNetwork = context.Request.AllowNetwork;
+
+                if (!string.IsNullOrWhiteSpace(projectName))
+                {
+                    var profile = projectProfileService is null
+                        ? null
+                        : await projectProfileService.ResolveByNameAsync(context.Request.UserId, projectName, cancellationToken);
+                    if (profile is null)
+                    {
+                        var available = projectProfileService is null
+                            ? []
+                            : (await projectProfileService.ListAsync(context.Request.UserId, cancellationToken)).Items.Select(p => p.Name).ToArray();
+                        var availableText = available.Length > 0 ? $" Available profiles: {string.Join(", ", available)}." : " No project profiles are saved yet.";
+                        var notFoundError = $"Project profile '{projectName}' was not found.{availableText}";
+                        context.RecordAction(new TextAgentActionResult("delegate_task", false, Detail: notFoundError));
+                        return JsonSerializer.Serialize(new { accepted = false, error = notFoundError }, JsonOptions);
+                    }
+
+                    allowedRoots = [profile.RootPath];
+                    allowWriteFiles = profile.AllowWriteFiles;
+                    allowRunCommands = profile.AllowRunCommands;
+                    allowNetwork = profile.AllowNetwork;
+                    if (!requested.Any(cap => cap is "localFiles" or "writeFiles" or "runCommands"))
+                    {
+                        requested.Add("localFiles");
+                    }
+                }
+
                 var requestsLocal = requested.Any(cap => cap is "localFiles" or "writeFiles" or "runCommands");
-                var hasRoots = context.Request.AllowedRoots.Count > 0;
+                var hasRoots = allowedRoots.Count > 0;
                 if (requestsLocal && !hasRoots)
                 {
                     const string error = "No authorized local workspace folder is selected. Ask the user to pick a workspace folder first or use cloud reasoning capabilities.";
@@ -44,12 +79,12 @@ public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
                 var effective = new List<string>();
                 foreach (var capability in requested)
                 {
-                    if (capability == "writeFiles" && !context.Request.AllowWriteFiles)
+                    if (capability == "writeFiles" && !allowWriteFiles)
                     {
                         continue;
                     }
 
-                    if (capability == "runCommands" && !context.Request.AllowRunCommands)
+                    if (capability == "runCommands" && !allowRunCommands)
                     {
                         continue;
                     }
@@ -66,11 +101,15 @@ public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
                 var envelope = usesLocal
                     ? new CapabilityEnvelopeContract(
                         ReadFiles: true,
-                        WriteFiles: context.Request.AllowWriteFiles && effective.Contains("writeFiles"),
-                        RunCommands: context.Request.AllowRunCommands && effective.Contains("runCommands"),
-                        Network: context.Request.AllowNetwork,
-                        AllowedRoots: context.Request.AllowedRoots)
+                        WriteFiles: allowWriteFiles && effective.Contains("writeFiles"),
+                        RunCommands: allowRunCommands && effective.Contains("runCommands"),
+                        Network: allowNetwork,
+                        AllowedRoots: allowedRoots)
                     : null;
+
+                var attachmentRefs = context.Request.Attachments?
+                    .Select(a => a.AttachmentRef)
+                    .ToArray() ?? Array.Empty<string>();
 
                 var result = await taskService.CreateAsync(
                     context.Request.UserId,
@@ -82,7 +121,7 @@ public sealed class TaskToolsPlugin(TaskService taskService) : IAgentToolPlugin
                         ExpectedOutput: expectedOutput,
                         RequiredCapabilities: effective,
                         PreferredDeviceId: context.Request.PreferredDeviceId,
-                        AttachmentRefs: Array.Empty<string>(),
+                        AttachmentRefs: attachmentRefs,
                         CapabilityEnvelope: envelope),
                     cancellationToken);
 

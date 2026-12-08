@@ -77,6 +77,12 @@ public sealed record EmailBatchMarkReadResult(
     int MarkedCount,
     IReadOnlyList<string> Warnings);
 
+public sealed record EmailActionExecutionResult(
+    bool Succeeded,
+    string Summary,
+    string? Warning = null,
+    string? CreatedDraftId = null);
+
 /// <summary>
 /// Provider-specific read connector for a configured mailbox (Outlook via Microsoft Graph or Gmail REST API).
 /// Mutating mailbox operations must remain gated by explicit user approval rather than silent tool execution.
@@ -103,4 +109,10 @@ public interface IEmailProviderClient
         Guid userId,
         IReadOnlyList<string> messageIds,
         CancellationToken cancellationToken);
+
+    Task<EmailActionExecutionResult> ExecuteActionAsync(
+        Guid userId,
+        EmailProposedAction action,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(new EmailActionExecutionResult(false, string.Empty, "ExecuteActionAsync is not implemented for this provider."));
 }

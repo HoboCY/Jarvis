@@ -316,6 +316,26 @@ public sealed partial class EmailToolService(IEnumerable<IEmailProviderClient> p
             Summary: summary);
     }
 
+    public async Task<EmailActionExecutionResult> ExecuteApprovedActionAsync(
+        Guid userId,
+        EmailProposedAction action,
+        CancellationToken cancellationToken)
+    {
+        var validation = ProposeAction(action);
+        if (!validation.Accepted)
+        {
+            return new EmailActionExecutionResult(false, string.Empty, validation.Error);
+        }
+
+        var client = providers.FirstOrDefault(p => p.Provider == action.Provider);
+        if (client is null)
+        {
+            return new EmailActionExecutionResult(false, string.Empty, $"No email provider registered for {action.Provider}.");
+        }
+
+        return await client.ExecuteActionAsync(userId, action, cancellationToken);
+    }
+
     public static string SanitizeEmailText(string? raw, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(raw))

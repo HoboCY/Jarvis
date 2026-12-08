@@ -45,6 +45,7 @@ interface Window {
       allowWriteFiles?: boolean;
       allowRunCommands?: boolean;
       allowNetwork?: boolean;
+      attachmentIds?: string[];
       idempotencyKey: string;
     }) => Promise<unknown>;
     selectWorkspaceDirectory?: () => Promise<{ canceled: boolean; path?: string }>;
@@ -62,6 +63,195 @@ interface Window {
       autoMarkReadOnList?: boolean;
     }) => Promise<unknown>;
     runEmailMonitorNow?: () => Promise<unknown>;
+    listMcpServers?: () => Promise<unknown>;
+    createMcpServer?: (input: {
+      name: string;
+      transport: "stdio" | "http";
+      enabled: boolean;
+      command?: string | null;
+      args?: string[];
+      env?: Record<string, string> | null;
+      endpointUrl?: string | null;
+      headers?: Record<string, string> | null;
+      toolPolicy: "readOnlyAutoApprove" | "allowAll" | "disabled";
+      timeoutSeconds: number;
+    }) => Promise<unknown>;
+    updateMcpServer?: (input: {
+      serverId: string;
+      name: string;
+      transport: "stdio" | "http";
+      enabled: boolean;
+      command?: string | null;
+      args?: string[];
+      env?: Record<string, string> | null;
+      endpointUrl?: string | null;
+      headers?: Record<string, string> | null;
+      toolPolicy: "readOnlyAutoApprove" | "allowAll" | "disabled";
+      timeoutSeconds: number;
+    }) => Promise<unknown>;
+    deleteMcpServer?: (serverId: string) => Promise<unknown>;
+    testMcpServer?: (serverId: string) => Promise<unknown>;
+    listExternalActions?: () => Promise<unknown>;
+    approveExternalAction?: (actionId: string, trustSkill?: boolean) => Promise<unknown>;
+    rejectExternalAction?: (actionId: string) => Promise<unknown>;
+    listRoutines?: () => Promise<unknown>;
+    createRoutine?: (input: {
+      name: string;
+      actionKind: "dailyBriefing" | "agentPrompt" | "skill";
+      scheduleKind: "daily" | "weekdays" | "weekly" | "intervalMinutes";
+      prompt?: string | null;
+      hourOfDay: number;
+      minuteOfHour: number;
+      dayOfWeek?: number | null;
+      intervalMinutes?: number | null;
+      enabled: boolean;
+      skillId?: string | null;
+      skillSlug?: string | null;
+      skillArgumentsJson?: string | null;
+    }) => Promise<unknown>;
+    updateRoutine?: (input: {
+      routineId: string;
+      name: string;
+      actionKind: "dailyBriefing" | "agentPrompt" | "skill";
+      scheduleKind: "daily" | "weekdays" | "weekly" | "intervalMinutes";
+      prompt?: string | null;
+      hourOfDay: number;
+      minuteOfHour: number;
+      dayOfWeek?: number | null;
+      intervalMinutes?: number | null;
+      enabled: boolean;
+      skillId?: string | null;
+      skillSlug?: string | null;
+      skillArgumentsJson?: string | null;
+    }) => Promise<unknown>;
+    deleteRoutine?: (routineId: string) => Promise<unknown>;
+    runRoutineNow?: (routineId: string) => Promise<unknown>;
+    listMemoryFacts?: (query?: string) => Promise<unknown>;
+    retractMemoryFact?: (memoryId: string) => Promise<unknown>;
+    readClipboardText?: () => Promise<{ text: string }>;
+    readClipboardPayload?: () => Promise<
+      | {
+        kind: "image";
+        fileName: string;
+        contentType: string;
+        base64Data: string;
+        width: number;
+        height: number;
+        text?: string;
+      }
+      | { kind: "text"; text: string }
+      | { kind: "empty" }
+    >;
+    listCaptureSources?: () => Promise<
+      | { ok: true; sources: Array<{ id: string; name: string; kind: "screen" | "window"; thumbnailDataUrl: string }> }
+      | { ok: false; errorCode: string }
+    >;
+    captureScreen?: (input?: { sourceId?: string; hideWindow?: boolean }) => Promise<
+      | { ok: true; fileName: string; contentType: string; base64Data: string; width: number; height: number; sourceName: string }
+      | { ok: false; errorCode: string }
+    >;
+    openScreenRecordingSettings?: () => Promise<{ opened: boolean }>;
+    getShortcuts?: () => Promise<{
+      config: {
+        schemaVersion: 1;
+        enabled: boolean;
+        toggleWindow: string;
+        captureScreen: string;
+        pasteClipboard: string;
+        updatedAt: string;
+      };
+      registered: { toggleWindow: boolean; captureScreen: boolean; pasteClipboard: boolean };
+      screenPermission: string;
+    }>;
+    updateShortcuts?: (input: {
+      enabled: boolean;
+      toggleWindow: string;
+      captureScreen: string;
+      pasteClipboard: string;
+    }) => Promise<{
+      config: {
+        schemaVersion: 1;
+        enabled: boolean;
+        toggleWindow: string;
+        captureScreen: string;
+        pasteClipboard: string;
+        updatedAt: string;
+      };
+      registered: { toggleWindow: boolean; captureScreen: boolean; pasteClipboard: boolean };
+      screenPermission: string;
+    }>;
+    onQuickAction?: (listener: (payload: {
+      action: "focusComposer" | "attachCapturedImage" | "pasteClipboard" | "captureError";
+      fileName?: string;
+      contentType?: string;
+      base64Data?: string;
+      errorCode?: string;
+    }) => void) => () => void;
+    uploadAttachment?: (input: {
+      fileName: string;
+      contentType: string;
+      base64Data: string;
+      conversationId?: string | null;
+    }) => Promise<unknown>;
+    deleteAttachment?: (attachmentId: string) => Promise<unknown>;
+    listProjectProfiles?: () => Promise<unknown>;
+    createProjectProfile?: (input: {
+      name: string;
+      rootPath: string;
+      description?: string | null;
+      allowWriteFiles: boolean;
+      allowRunCommands: boolean;
+      allowNetwork: boolean;
+      isDefault: boolean;
+    }) => Promise<unknown>;
+    updateProjectProfile?: (input: {
+      profileId: string;
+      name: string;
+      rootPath: string;
+      description?: string | null;
+      allowWriteFiles: boolean;
+      allowRunCommands: boolean;
+      allowNetwork: boolean;
+      isDefault: boolean;
+    }) => Promise<unknown>;
+    deleteProjectProfile?: (profileId: string) => Promise<unknown>;
+    listSkills?: () => Promise<unknown>;
+    createSkill?: (input: {
+      slug: string;
+      title: string;
+      description: string;
+      instructionsMarkdown: string;
+      runtimeKind: "none" | "python3" | "node" | "bash";
+      scriptContent?: string | null;
+      requiredSecrets?: string[];
+      trustMode?: "requireApproval" | "trustedAutoRun";
+      enabled: boolean;
+    }) => Promise<unknown>;
+    updateSkill?: (input: {
+      skillId: string;
+      slug: string;
+      title: string;
+      description: string;
+      instructionsMarkdown: string;
+      runtimeKind: "none" | "python3" | "node" | "bash";
+      scriptContent?: string | null;
+      requiredSecrets?: string[];
+      trustMode?: "requireApproval" | "trustedAutoRun";
+      enabled: boolean;
+    }) => Promise<unknown>;
+    deleteSkill?: (skillId: string) => Promise<unknown>;
+    runSkill?: (input: {
+      skillId: string;
+      argumentsJson?: string | null;
+      workingDirectory?: string | null;
+    }) => Promise<unknown>;
+    listSecrets?: () => Promise<unknown>;
+    upsertSecret?: (input: {
+      name: string;
+      value: string;
+      description?: string | null;
+    }) => Promise<unknown>;
+    deleteSecret?: (name: string) => Promise<unknown>;
     createRealtimeClientSecret: (input: {
       conversationId: string;
       deviceId: string;

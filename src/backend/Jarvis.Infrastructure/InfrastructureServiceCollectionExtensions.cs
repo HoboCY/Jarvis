@@ -1,26 +1,42 @@
 using Jarvis.Application.Conversations;
+using Jarvis.Application.Actions;
 using Jarvis.Application.Approvals;
+using Jarvis.Application.Attachments;
+using Jarvis.Application.Calendar;
 using Jarvis.Application.Devices;
 using Jarvis.Application.Email;
 using Jarvis.Application.Identity;
+using Jarvis.Application.Mcp;
 using Jarvis.Application.Memory;
 using Jarvis.Application.Mobile;
 using Jarvis.Application.Notifications;
 using Jarvis.Application.Realtime;
 using Jarvis.Application.Reminders;
+using Jarvis.Application.Routines;
 using Jarvis.Application.Responses;
+using Jarvis.Application.Skills;
 using Jarvis.Application.Tasks;
+using Jarvis.Application.Web;
+using Jarvis.Application.Workspaces;
 using Jarvis.Infrastructure.Agent;
 using Jarvis.Infrastructure.Agent.Plugins;
+using Jarvis.Infrastructure.Actions;
+using Jarvis.Infrastructure.Attachments;
+using Jarvis.Infrastructure.Calendar;
 using Jarvis.Infrastructure.Conversations;
 using Jarvis.Infrastructure.Data;
 using Jarvis.Infrastructure.Email;
 using Jarvis.Infrastructure.Idempotency;
+using Jarvis.Infrastructure.Mcp;
 using Jarvis.Infrastructure.Outbox;
 using Jarvis.Infrastructure.Notifications;
 using Jarvis.Infrastructure.Realtime;
 using Jarvis.Infrastructure.Reminders;
+using Jarvis.Infrastructure.Routines;
+using Jarvis.Infrastructure.Skills;
 using Jarvis.Infrastructure.Tasks;
+using Jarvis.Infrastructure.Web;
+using Jarvis.Infrastructure.Workspaces;
 using Jarvis.Infrastructure.Devices;
 using Jarvis.Infrastructure.Memory;
 using Jarvis.Infrastructure.Mobile;
@@ -217,6 +233,7 @@ public static class InfrastructureServiceCollectionExtensions
             .Validate(options => Uri.TryCreate(options.Outlook.AuthorizeEndpointBaseUrl, UriKind.Absolute, out _), "Email:Outlook:AuthorizeEndpointBaseUrl must be an absolute URI.")
             .Validate(options => Uri.TryCreate(options.Outlook.TokenEndpointBaseUrl, UriKind.Absolute, out _), "Email:Outlook:TokenEndpointBaseUrl must be an absolute URI.")
             .Validate(options => Uri.TryCreate(options.Gmail.ApiBaseUrl, UriKind.Absolute, out _), "Email:Gmail:ApiBaseUrl must be an absolute URI.")
+            .Validate(options => Uri.TryCreate(options.Gmail.CalendarApiBaseUrl, UriKind.Absolute, out _), "Email:Gmail:CalendarApiBaseUrl must be an absolute URI.")
             .Validate(options => Uri.TryCreate(options.Gmail.AuthorizeEndpoint, UriKind.Absolute, out _), "Email:Gmail:AuthorizeEndpoint must be an absolute URI.")
             .Validate(options => Uri.TryCreate(options.Gmail.TokenEndpoint, UriKind.Absolute, out _), "Email:Gmail:TokenEndpoint must be an absolute URI.")
             .ValidateOnStart();
@@ -229,6 +246,12 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddHttpClient(GmailApiEmailClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
             .AddJarvisHttpResilience(serviceProvider =>
                 serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddHttpClient(OutlookGraphCalendarClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddHttpClient(GoogleCalendarClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
         services.AddSingleton<OAuthAccessTokenCache>();
         services.AddSingleton<EmailOAuthStateStore>();
         services.AddScoped<IEmailConnectionStore, EfEmailConnectionStore>();
@@ -236,6 +259,13 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IEmailProviderClient, OutlookGraphEmailClient>();
         services.AddScoped<IEmailProviderClient, GmailApiEmailClient>();
         services.AddScoped<EmailToolService>();
+        services.AddScoped<ICalendarProviderClient, OutlookGraphCalendarClient>();
+        services.AddScoped<ICalendarProviderClient, GoogleCalendarClient>();
+        services.AddScoped<CalendarToolService>();
+        services.AddScoped<IExternalActionStore, EfExternalActionStore>();
+        services.AddScoped<IExternalActionExecutor, EmailExternalActionExecutor>();
+        services.AddScoped<IExternalActionExecutor, CalendarExternalActionExecutor>();
+        services.AddScoped<ExternalActionService>();
         services.AddOptions<EmailMonitorOptions>()
             .Bind(configuration.GetSection(EmailMonitorOptions.SectionName))
             .Validate(options => options.PollingIntervalMs is >= 100 and <= 3_600_000, "EmailMonitor:PollingIntervalMs must be between 100 and 3600000.")
@@ -262,11 +292,67 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IReminderStore, EfReminderStore>();
         services.AddScoped<ReminderService>();
         services.AddHostedService<ReminderHostedService>();
+        services.AddOptions<RoutineWorkerOptions>()
+            .Bind(configuration.GetSection(RoutineWorkerOptions.SectionName))
+            .Validate(options => options.PollingIntervalMs is >= 100 and <= 3_600_000, "RoutineWorker:PollingIntervalMs must be between 100 and 3600000.")
+            .ValidateOnStart();
+        services.AddScoped<IRoutineStore, EfRoutineStore>();
+        services.AddScoped<IRoutinePromptExecutor, AgentPromptRoutineExecutor>();
+        services.AddScoped<RoutineService>();
+        services.AddHostedService<RoutineHostedService>();
         services.AddSingleton<ITextAgentChatClientFactory, ConfiguredChatClientFactory>();
         services.AddScoped<IAgentToolPlugin, TaskToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, MemoryToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, EmailTriageToolPlugin>();
+        services.AddScoped<IAgentToolPlugin, CalendarToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, ActionToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, ReminderToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, RoutineToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, ProjectProfileToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, SkillToolsPlugin>();
+        services.AddScoped<ISkillStore, EfSkillStore>();
+        services.AddScoped<IUserSecretStore, EfUserSecretStore>();
+        services.AddSingleton<ISkillScriptRunner, ProcessSkillScriptRunner>();
+        services.AddScoped<SecretVaultService>();
+        services.AddScoped<SkillService>();
+        services.AddScoped<IExternalActionExecutor, SkillRunExternalActionExecutor>();
+        services.AddScoped<IExternalActionExecutor, AdHocScriptExternalActionExecutor>();
+        services.AddScoped<IExternalActionExecutor, McpInstallExternalActionExecutor>();
+
+        services.AddOptions<AttachmentsOptions>()
+            .Bind(configuration.GetSection(AttachmentsOptions.SectionName))
+            .ValidateOnStart();
+        services.AddScoped<IAttachmentStore, EfAttachmentStore>();
+        services.AddSingleton<IAttachmentBlobStore, FileSystemAttachmentBlobStore>();
+        services.AddScoped<AttachmentService>();
+
+        services.AddScoped<IProjectProfileStore, EfProjectProfileStore>();
+        services.AddScoped<ProjectProfileService>();
+        services.AddScoped<IAgentToolPlugin, McpToolPlugin>();
+        services.AddScoped<IAgentToolPlugin, WebToolsPlugin>();
+
+        services.AddHttpClient(McpJsonRpcClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(125));
+        services.AddSingleton<IMcpToolDiscoveryCache, McpToolDiscoveryCache>();
+        services.AddScoped<IMcpServerStore, EfMcpServerStore>();
+        services.AddScoped<IMcpClientRuntime, McpJsonRpcClient>();
+        services.AddScoped<McpServerService>();
+
+        services.AddOptions<WebSearchOptions>()
+            .Bind(configuration.GetSection(WebSearchOptions.SectionName))
+            .Validate(options => options.TimeoutSeconds is >= 3 and <= 60, "WebSearch:TimeoutSeconds must be between 3 and 60.")
+            .Validate(options => options.MaxFetchBytes is >= 4_096 and <= 4_194_304, "WebSearch:MaxFetchBytes must be between 4096 and 4194304.")
+            .Validate(options => options.MaxExtractedChars is >= 500 and <= 100_000, "WebSearch:MaxExtractedChars must be between 500 and 100000.")
+            .Validate(options => options.MaxSearchResults is >= 1 and <= 15, "WebSearch:MaxSearchResults must be between 1 and 15.")
+            .ValidateOnStart();
+        services.AddHttpClient(HttpWebSearchClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
+            .AddJarvisHttpResilience(serviceProvider =>
+                serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<ResilienceOptions>>().Value);
+        services.AddHttpClient(HttpWebPageFetcher.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddSingleton<IDnsResolver, SystemDnsResolver>();
+        services.AddScoped<IWebSearchClient, HttpWebSearchClient>();
+        services.AddScoped<IWebPageFetcher, HttpWebPageFetcher>();
+        services.AddScoped<WebToolService>();
         services.AddScoped<ITextAgentRuntime, JarvisAgentHarness>();
         services.AddScoped<AgentTurns>();
         services.AddScoped<IAgentTurns>(sp => sp.GetRequiredService<AgentTurns>());

@@ -48,6 +48,7 @@ const jarvisApi = {
     allowWriteFiles?: boolean;
     allowRunCommands?: boolean;
     allowNetwork?: boolean;
+    attachmentIds?: string[];
     idempotencyKey: string;
   }): Promise<unknown> => invoke("backend:sendTextTurn", input),
   selectWorkspaceDirectory: (): Promise<{ canceled: boolean; path?: string }> =>
@@ -71,6 +72,203 @@ const jarvisApi = {
   }): Promise<unknown> => invoke("backend:updateEmailMonitor", input),
   runEmailMonitorNow: (): Promise<unknown> =>
     invoke("backend:runEmailMonitorNow"),
+  listMcpServers: (): Promise<unknown> =>
+    invoke("backend:listMcpServers"),
+  createMcpServer: (input: {
+    name: string;
+    transport: "stdio" | "http";
+    enabled: boolean;
+    command?: string | null;
+    args?: string[];
+    env?: Record<string, string> | null;
+    endpointUrl?: string | null;
+    headers?: Record<string, string> | null;
+    toolPolicy: "readOnlyAutoApprove" | "allowAll" | "disabled";
+    timeoutSeconds: number;
+  }): Promise<unknown> => invoke("backend:createMcpServer", input),
+  updateMcpServer: (input: {
+    serverId: string;
+    name: string;
+    transport: "stdio" | "http";
+    enabled: boolean;
+    command?: string | null;
+    args?: string[];
+    env?: Record<string, string> | null;
+    endpointUrl?: string | null;
+    headers?: Record<string, string> | null;
+    toolPolicy: "readOnlyAutoApprove" | "allowAll" | "disabled";
+    timeoutSeconds: number;
+  }): Promise<unknown> => invoke("backend:updateMcpServer", input),
+  deleteMcpServer: (serverId: string): Promise<unknown> =>
+    invoke("backend:deleteMcpServer", { serverId }),
+  testMcpServer: (serverId: string): Promise<unknown> =>
+    invoke("backend:testMcpServer", { serverId }),
+  listExternalActions: (): Promise<unknown> =>
+    invoke("backend:listExternalActions"),
+  approveExternalAction: (actionId: string, trustSkill = false): Promise<unknown> =>
+    invoke("backend:approveExternalAction", { actionId, trustSkill }),
+  rejectExternalAction: (actionId: string): Promise<unknown> =>
+    invoke("backend:rejectExternalAction", { actionId }),
+  listRoutines: (): Promise<unknown> =>
+    invoke("backend:listRoutines"),
+  createRoutine: (input: {
+    name: string;
+    actionKind: "dailyBriefing" | "agentPrompt" | "skill";
+    scheduleKind: "daily" | "weekdays" | "weekly" | "intervalMinutes";
+    prompt?: string | null;
+    hourOfDay: number;
+    minuteOfHour: number;
+    dayOfWeek?: number | null;
+    intervalMinutes?: number | null;
+    enabled: boolean;
+    skillId?: string | null;
+    skillSlug?: string | null;
+    skillArgumentsJson?: string | null;
+  }): Promise<unknown> => invoke("backend:createRoutine", input),
+  updateRoutine: (input: {
+    routineId: string;
+    name: string;
+    actionKind: "dailyBriefing" | "agentPrompt" | "skill";
+    scheduleKind: "daily" | "weekdays" | "weekly" | "intervalMinutes";
+    prompt?: string | null;
+    hourOfDay: number;
+    minuteOfHour: number;
+    dayOfWeek?: number | null;
+    intervalMinutes?: number | null;
+    enabled: boolean;
+    skillId?: string | null;
+    skillSlug?: string | null;
+    skillArgumentsJson?: string | null;
+  }): Promise<unknown> => invoke("backend:updateRoutine", input),
+  deleteRoutine: (routineId: string): Promise<unknown> =>
+    invoke("backend:deleteRoutine", { routineId }),
+  runRoutineNow: (routineId: string): Promise<unknown> =>
+    invoke("backend:runRoutineNow", { routineId }),
+  listMemoryFacts: (query?: string): Promise<unknown> =>
+    invoke("backend:listMemoryFacts", { query }),
+  retractMemoryFact: (memoryId: string): Promise<unknown> =>
+    invoke("backend:retractMemoryFact", { memoryId }),
+  readClipboardText: (): Promise<{ text: string }> =>
+    invoke("desktop:readClipboardText"),
+  readClipboardPayload: (): Promise<unknown> =>
+    invoke("desktop:readClipboardPayload"),
+  listCaptureSources: (): Promise<unknown> =>
+    invoke("desktop:listCaptureSources"),
+  captureScreen: (input?: { sourceId?: string; hideWindow?: boolean }): Promise<unknown> =>
+    invoke("desktop:captureScreen", input ?? {}),
+  openScreenRecordingSettings: (): Promise<{ opened: boolean }> =>
+    invoke("desktop:openScreenRecordingSettings"),
+  getShortcuts: (): Promise<unknown> =>
+    invoke("desktop:getShortcuts"),
+  updateShortcuts: (input: {
+    enabled: boolean;
+    toggleWindow: string;
+    captureScreen: string;
+    pasteClipboard: string;
+  }): Promise<unknown> => invoke("desktop:updateShortcuts", input),
+  onQuickAction: (listener: (payload: {
+    action: "focusComposer" | "attachCapturedImage" | "pasteClipboard" | "captureError";
+    fileName?: string;
+    contentType?: string;
+    base64Data?: string;
+    errorCode?: string;
+  }) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown): void => {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      if (
+        record.action !== "focusComposer"
+        && record.action !== "attachCapturedImage"
+        && record.action !== "pasteClipboard"
+        && record.action !== "captureError"
+      ) {
+        return;
+      }
+      listener({
+        action: record.action,
+        ...(typeof record.fileName === "string" ? { fileName: record.fileName } : {}),
+        ...(typeof record.contentType === "string" ? { contentType: record.contentType } : {}),
+        ...(typeof record.base64Data === "string" ? { base64Data: record.base64Data } : {}),
+        ...(typeof record.errorCode === "string" ? { errorCode: record.errorCode } : {})
+      });
+    };
+    ipcRenderer.on("desktop:quickAction", handler);
+    return () => ipcRenderer.removeListener("desktop:quickAction", handler);
+  },
+  uploadAttachment: (input: {
+    fileName: string;
+    contentType: string;
+    base64Data: string;
+    conversationId?: string | null;
+  }): Promise<unknown> => invoke("backend:uploadAttachment", input),
+  deleteAttachment: (attachmentId: string): Promise<unknown> =>
+    invoke("backend:deleteAttachment", { attachmentId }),
+  listProjectProfiles: (): Promise<unknown> =>
+    invoke("backend:listProjectProfiles"),
+  createProjectProfile: (input: {
+    name: string;
+    rootPath: string;
+    description?: string | null;
+    allowWriteFiles: boolean;
+    allowRunCommands: boolean;
+    allowNetwork: boolean;
+    isDefault: boolean;
+  }): Promise<unknown> => invoke("backend:createProjectProfile", input),
+  updateProjectProfile: (input: {
+    profileId: string;
+    name: string;
+    rootPath: string;
+    description?: string | null;
+    allowWriteFiles: boolean;
+    allowRunCommands: boolean;
+    allowNetwork: boolean;
+    isDefault: boolean;
+  }): Promise<unknown> => invoke("backend:updateProjectProfile", input),
+  deleteProjectProfile: (profileId: string): Promise<unknown> =>
+    invoke("backend:deleteProjectProfile", { profileId }),
+  listSkills: (): Promise<unknown> =>
+    invoke("backend:listSkills"),
+  createSkill: (input: {
+    slug: string;
+    title: string;
+    description: string;
+    instructionsMarkdown: string;
+    runtimeKind: "none" | "python3" | "node" | "bash";
+    scriptContent?: string | null;
+    requiredSecrets?: string[];
+    trustMode?: "requireApproval" | "trustedAutoRun";
+    enabled: boolean;
+  }): Promise<unknown> => invoke("backend:createSkill", input),
+  updateSkill: (input: {
+    skillId: string;
+    slug: string;
+    title: string;
+    description: string;
+    instructionsMarkdown: string;
+    runtimeKind: "none" | "python3" | "node" | "bash";
+    scriptContent?: string | null;
+    requiredSecrets?: string[];
+    trustMode?: "requireApproval" | "trustedAutoRun";
+    enabled: boolean;
+  }): Promise<unknown> => invoke("backend:updateSkill", input),
+  deleteSkill: (skillId: string): Promise<unknown> =>
+    invoke("backend:deleteSkill", { skillId }),
+  runSkill: (input: {
+    skillId: string;
+    argumentsJson?: string | null;
+    workingDirectory?: string | null;
+  }): Promise<unknown> => invoke("backend:runSkill", input),
+  listSecrets: (): Promise<unknown> =>
+    invoke("backend:listSecrets"),
+  upsertSecret: (input: {
+    name: string;
+    value: string;
+    description?: string | null;
+  }): Promise<unknown> => invoke("backend:upsertSecret", input),
+  deleteSecret: (name: string): Promise<unknown> =>
+    invoke("backend:deleteSecret", { name }),
   createRealtimeClientSecret: (input: {
     conversationId: string;
     deviceId: string;

@@ -41,6 +41,25 @@ public sealed class OpenAiResponsesRuntimeTests
         Assert.Equal("user input", body.RootElement.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    [Fact]
+    public async Task CreateWithEnableWebSearchAttachesWebSearchTool()
+    {
+        var handler = new RecordingHandler(_ => JsonResponse(
+            HttpStatusCode.OK,
+            "{\"id\":\"resp_web_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[]}"));
+        var runtime = CreateRuntime(handler);
+
+        var result = await runtime.CreateAsync(
+            new ResponsesCreateRequest("gpt-test", "instructions", "search latest", "web-key", EnableWebSearch: true),
+            CancellationToken.None);
+
+        Assert.Equal(ResponsesStatus.Completed, result.Status);
+        using var body = JsonDocument.Parse(handler.Bodies.Single());
+        var tools = body.RootElement.GetProperty("tools");
+        Assert.Equal(JsonValueKind.Array, tools.ValueKind);
+        Assert.Contains(tools.EnumerateArray(), t => t.GetProperty("type").GetString() == "web_search");
+    }
+
     [Theory]
     [InlineData("queued", ResponsesStatus.Queued)]
     [InlineData("in_progress", ResponsesStatus.InProgress)]

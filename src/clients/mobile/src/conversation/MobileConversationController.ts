@@ -10,6 +10,7 @@ export type MobileTypedMessageRequest = {
   clientRequestId: string;
   text: string;
   preferredDeviceId: string | null;
+  attachmentIds?: string[];
 };
 
 /** Binds typed and voice turns to the same persisted conversation. */
@@ -41,9 +42,15 @@ export class MobileConversationController {
     return this.conversationValue;
   }
 
-  public async sendTyped(text: string, preferredDeviceId?: string): Promise<{ assistantText: string }> {
+  public async sendTyped(
+    text: string,
+    preferredDeviceId?: string,
+    attachmentIds?: readonly string[]
+  ): Promise<{ assistantText: string }> {
     const conversationId = this.conversationValue?.id;
-    const normalized = text.trim();
+    const rawNormalized = text.trim();
+    const cleanedAttachmentIds = (attachmentIds ?? []).filter(id => typeof id === "string" && id.trim().length > 0);
+    const normalized = rawNormalized || (cleanedAttachmentIds.length > 0 ? "请分析这个附件，说明关键信息并给出处理建议。" : "");
     const key = this.idempotencyKey().trim();
     if (!conversationId) {
       throw new Error("A mobile conversation must be open before sending text.");
@@ -62,7 +69,8 @@ export class MobileConversationController {
         {
           clientRequestId: key,
           text: normalized,
-          preferredDeviceId: preferredDeviceId ?? null
+          preferredDeviceId: preferredDeviceId ?? null,
+          ...(cleanedAttachmentIds.length > 0 ? { attachmentIds: cleanedAttachmentIds } : {})
         },
         key);
     } finally {
