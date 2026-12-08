@@ -236,7 +236,7 @@ public sealed class TextAgentApiTests
         {
             var result = (await client.GetFromJsonAsync<VoiceAgentTurnResponse>(location, timeout.Token))!;
             if (result.Status == status) return result;
-            await Task.Delay(50, timeout.Token);
+            await Task.Delay(15, timeout.Token);
         }
     }
 

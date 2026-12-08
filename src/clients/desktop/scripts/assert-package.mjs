@@ -71,7 +71,7 @@ function moduleSpecifiers(source, fileName) {
     fileName,
     source,
     ts.ScriptTarget.Latest,
-    true,
+    false,
     ts.ScriptKind.JS
   );
   const specifiers = [];

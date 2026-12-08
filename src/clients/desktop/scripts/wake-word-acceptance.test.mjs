@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -59,6 +59,7 @@ function readProductionWakeWordConfig() {
   });
 }
 
+describe("wake-word acceptance CLI", { concurrency: true }, () => {
 test("offline wake-word acceptance reports real-model results for literal fixtures", async () => {
   const result = await runAcceptance();
 
@@ -230,6 +231,9 @@ test("a different runtime version cannot stand in for the pinned package", async
   }
 });
 
+});
+
+describe("wake-word acceptance manifest mutation", () => {
 test("malformed audio fails before model execution with a bounded error", async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "jarvis-wake-malformed-audio-"));
   const fixture = fixtureManifest["jarvis-licensed-positive"];
@@ -254,7 +258,9 @@ test("malformed audio fails before model execution with a bounded error", async 
     await rm(fixtureRoot, { force: true, recursive: true });
   }
 });
+});
 
+describe("wake-word acceptance CLI (continued)", { concurrency: true }, () => {
 test("corrupt model bytes fail the pinned integrity check without paths", async () => {
   const modelRoot = await mkdtemp(join(tmpdir(), "jarvis-wake-corrupt-model-"));
   try {
@@ -316,4 +322,5 @@ test("the runner exports the production KWS contract for drift checks", async ()
     assert.match(serviceSource, new RegExp(`wakeWordConfig\\.${field}`));
   }
   assert.doesNotMatch(serviceSource, /keywordsThreshold: 0\.25/);
+});
 });

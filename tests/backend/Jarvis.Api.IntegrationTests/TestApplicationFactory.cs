@@ -1,7 +1,10 @@
+using System.Data.Common;
 using Jarvis.Application.Email;
 using Jarvis.Application.Outbox;
+using Jarvis.Infrastructure.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -16,6 +19,10 @@ namespace Jarvis.Api.IntegrationTests;
 
 public sealed class TestApplicationFactory : WebApplicationFactory<Program>
 {
+    private static readonly object TemplateLock = new();
+    private static readonly TestingSqlitePragmaInterceptor PragmaInterceptor = new();
+    private static string? _templateDatabasePath;
+
     private readonly bool _deleteDatabaseOnDispose;
     private readonly IOutboxPublisher? _outboxPublisher;
     private readonly TimeProvider? _timeProvider;
@@ -49,6 +56,10 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         DatabasePath = databasePath ?? Path.Combine(
             Path.GetTempPath(),
             $"jarvis-api-tests-{Guid.NewGuid():N}.db");
+        if (!File.Exists(DatabasePath))
+        {
+            File.Copy(EnsureMigratedTemplateDatabase(), DatabasePath, overwrite: false);
+        }
         _deleteDatabaseOnDispose = deleteDatabaseOnDispose;
         _outboxPublisher = outboxPublisher;
         _timeProvider = timeProvider;
@@ -98,7 +109,11 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
             ["Responses:SummarizerModel"] = "gpt-4.1-mini",
             ["Responses:TimeoutSeconds"] = "60",
             ["Responses:MaxTransientRetries"] = "2",
-            ["Responses:PollingIntervalMs"] = "250",
+            ["Responses:PollingIntervalMs"] = "25",
+            ["AgentTurnWorker:PollIntervalMs"] = "25",
+            ["Logging:LogLevel:Default"] = "Warning",
+            ["Logging:LogLevel:Microsoft"] = "Warning",
+            ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning",
             ["DeepSeek:ApiKey"] = "test-deepseek-key",
             ["DeepSeek:BaseUrl"] = "https://api.deepseek.com/",
             ["Diagnostics:AllowTestServerLoopback"] = "true"
@@ -109,6 +124,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         }
 
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(settings));
+        builder.ConfigureTestServices(services =>
+            services.AddSingleton<DbConnectionInterceptor>(PragmaInterceptor));
         if (_outboxPublisher is not null)
         {
             builder.ConfigureTestServices(services =>
@@ -192,6 +209,78 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
             {
                 DeleteDatabaseFiles();
             }
+        }
+    }
+
+    private static string EnsureMigratedTemplateDatabase()
+    {
+        lock (TemplateLock)
+        {
+            if (_templateDatabasePath is not null && File.Exists(_templateDatabasePath))
+            {
+                return _templateDatabasePath;
+            }
+
+            var templatePath = Path.Combine(
+                Path.GetTempPath(),
+                $"jarvis-schema-template-{Guid.NewGuid():N}.db");
+            var options = new DbContextOptionsBuilder<JarvisDbContext>()
+                .UseSqlite(
+                    $"Data Source={templatePath};Pooling=False",
+                    sqlite => sqlite.MigrationsAssembly(typeof(JarvisDbContext).Assembly.FullName))
+                .Options;
+
+            using (var db = new JarvisDbContext(options))
+            {
+                db.Database.OpenConnection();
+                try
+                {
+                    db.Database.ExecuteSqlRaw("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;");
+                    db.Database.Migrate();
+                    db.Database.ExecuteSqlRaw("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+                finally
+                {
+                    db.Database.CloseConnection();
+                }
+            }
+
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                try
+                {
+                    if (File.Exists(templatePath))
+                    {
+                        File.Delete(templatePath);
+                    }
+                }
+                catch
+                {
+                }
+            };
+
+            _templateDatabasePath = templatePath;
+            return templatePath;
+        }
+    }
+
+    private sealed class TestingSqlitePragmaInterceptor : DbConnectionInterceptor
+    {
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;";
+            command.ExecuteNonQuery();
+        }
+
+        public override async Task ConnectionOpenedAsync(
+            DbConnection connection,
+            ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 

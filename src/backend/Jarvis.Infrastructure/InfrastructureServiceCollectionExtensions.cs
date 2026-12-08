@@ -58,6 +58,7 @@ public static class InfrastructureServiceCollectionExtensions
                 connectionString,
                 sqlite => sqlite.MigrationsAssembly(typeof(JarvisDbContext).Assembly.FullName));
             options.AddInterceptors(serviceProvider.GetServices<DbCommandInterceptor>());
+            options.AddInterceptors(serviceProvider.GetServices<DbConnectionInterceptor>());
         });
         services.AddSingleton<LocalUserIdentity>();
         services.AddOptions<MobileSessionOptions>()
@@ -269,6 +270,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ITextAgentRuntime, JarvisAgentHarness>();
         services.AddScoped<AgentTurns>();
         services.AddScoped<IAgentTurns>(sp => sp.GetRequiredService<AgentTurns>());
+        services.AddOptions<AgentTurnWorkerOptions>()
+            .Bind(configuration.GetSection(AgentTurnWorkerOptions.SectionName))
+            .Validate(options => options.PollIntervalMs is >= 10 and <= 60_000, "AgentTurnWorker:PollIntervalMs must be between 10 and 60000.")
+            .ValidateOnStart();
         services.AddSingleton<AgentTurnWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<AgentTurnWorker>());
         services.AddScoped<ITextAgentStore, EfTextAgentStore>();
