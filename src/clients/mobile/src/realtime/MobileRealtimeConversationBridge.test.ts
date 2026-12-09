@@ -60,12 +60,11 @@ test("MobileRealtimeConversationBridge routes finalized speech to the backend an
   transport.emit("turn_done", { response: { output: [{ id: "item-assistant" }] } });
   await new Promise<void>(r => setImmediate(r));
   assert.equal(transport.sent.length, 1);
-  const ack = transport.sent[0] as { response: { metadata: { jarvis_playback: string } } };
-  transport.emit("*", { type: "response.created", response: { id: "ack", metadata: ack.response.metadata } });
-  transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "ack" });
-  assert.equal(transport.sent.length, 2);
-  assert.match(JSON.stringify(transport.sent[1]), /任务已完成，结果已发到当前对话/);
+  const spoken = transport.sent[0] as { response: { metadata: { jarvis_playback: string } } };
+  assert.match(JSON.stringify(transport.sent[0]), /任务已完成，结果已发到当前对话/);
   assert.doesNotMatch(JSON.stringify(transport.sent), /交付清单/);
+  transport.emit("*", { type: "response.created", response: { id: "spoken", metadata: spoken.response.metadata } });
+  transport.emit("*", { type: "output_audio_buffer.stopped", response_id: "spoken" });
   await bridge.close();
 
   assert.deepEqual(calls, [

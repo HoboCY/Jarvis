@@ -13,6 +13,7 @@ namespace Jarvis.Api.IntegrationTests;
 
 public sealed class ExternalActionsAndCalendarApiTests : IClassFixture<TestApplicationFactory>
 {
+    private static readonly string[] SingleMessageIds = ["m1"];
     private readonly TestApplicationFactory _factory;
 
     public ExternalActionsAndCalendarApiTests(TestApplicationFactory factory)
@@ -40,7 +41,7 @@ public sealed class ExternalActionsAndCalendarApiTests : IClassFixture<TestAppli
                 "email.archive",
                 "outlook",
                 "Archive 1 message",
-                JsonSerializer.Serialize(new { provider = 0, actionType = "archive", messageIds = new[] { "m1" } }),
+                JsonSerializer.Serialize(new { provider = 0, actionType = "archive", messageIds = SingleMessageIds }),
                 "turn-1",
                 CancellationToken.None);
             var a2 = await actionService.CreateProposalAsync(

@@ -175,7 +175,7 @@ public sealed class ReminderApiTests
     {
         private readonly Queue<ChatResponse> _queue = new(responses);
 
-        public ChatClientMetadata Metadata => new("test");
+        public static ChatClientMetadata Metadata => new("test");
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 

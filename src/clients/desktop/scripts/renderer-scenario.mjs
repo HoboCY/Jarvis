@@ -783,6 +783,43 @@ function registerScenarioIpc(selectionReadAllowed) {
       : { id: taskId, status: "running", execution: { id: executionId }, progressSummary: null };
   });
   registerHandler("backend:rememberFact", () => ({ accepted: true }));
+  registerHandler("backend:listMcpServers", () => ({ items: [] }));
+  registerHandler("backend:listExternalActions", () => ({ items: [] }));
+  registerHandler("backend:listRoutines", () => ({ items: [] }));
+  registerHandler("backend:listMemoryFacts", () => ({ items: [] }));
+  registerHandler("backend:getKnowledgeStatus", () => ({
+    documentCount: 0,
+    chunkCount: 0,
+    embeddedChunkCount: 0,
+    folderSourceCount: 0,
+    activeMemoryCount: 0,
+    embeddedMemoryCount: 0,
+    embeddingConfigured: false,
+    embeddingProvider: "None",
+    embeddingModel: null
+  }));
+  registerHandler("backend:listKnowledgeDocuments", () => ({ items: [] }));
+  registerHandler("backend:listKnowledgeFolders", () => ({ items: [] }));
+  registerHandler("backend:listProjectProfiles", () => ({ items: [] }));
+  registerHandler("backend:listSkills", () => ({ items: [] }));
+  registerHandler("backend:listSecrets", () => ({ items: [] }));
+  registerHandler("desktop:getShortcuts", () => ({
+    config: {
+      schemaVersion: 1,
+      enabled: false,
+      toggleWindow: "CommandOrControl+Shift+Space",
+      captureScreen: "CommandOrControl+Shift+S",
+      pasteClipboard: "CommandOrControl+Shift+V",
+      updatedAt: "2026-01-01T00:00:00.000Z"
+    },
+    registered: {
+      toggleWindow: false,
+      captureScreen: false,
+      pasteClipboard: false
+    },
+    screenPermission: "granted"
+  }));
+  registerHandler("desktop:listCaptureSources", () => ({ ok: true, sources: [] }));
   registerHandler("wake-word:start", () => undefined);
   registerHandler("wake-word:stop", () => undefined);
 }
