@@ -49,6 +49,7 @@ export class MobileApiSession {
   private readonly fetcher: MobileFetcher;
   private readonly now: () => number;
   private accessToken: string | undefined;
+  private currentDeviceId: string | undefined;
   private refreshPromise: Promise<boolean> | undefined;
 
   public constructor(options: MobileApiSessionOptions) {
@@ -64,6 +65,11 @@ export class MobileApiSession {
 
   public get accessTokenValue(): string | undefined {
     return this.accessToken;
+  }
+
+  /** This phone's device ID from the last successful exchange or refresh; process-local like the access token. */
+  public get deviceId(): string | undefined {
+    return this.currentDeviceId;
   }
 
   public get apiBaseUrl(): string {
@@ -199,6 +205,7 @@ export class MobileApiSession {
 
   public async clearCredentials(): Promise<void> {
     this.accessToken = undefined;
+    this.currentDeviceId = undefined;
     await this.credentials.clear();
   }
 
@@ -268,10 +275,12 @@ export class MobileApiSession {
     };
     await this.credentials.save(stored);
     this.accessToken = session.accessToken;
+    this.currentDeviceId = session.deviceId;
   }
 
   private async fetchJson(path: string, options: MobileRequestOptions): Promise<Response> {
-    const url = new URL(path, this.baseUrl).toString();
+    // RN's URL rejects some valid private IPv4 string bases (last octet 0/255); a URL-object base skips that check.
+    const url = new URL(path, new URL(this.baseUrl)).toString();
     const headers = headersFrom(options.headers);
     if (this.accessToken) {
       headers.set("Authorization", `Bearer ${this.accessToken}`);
@@ -286,33 +295,57 @@ export class MobileApiSession {
 
 /**
  * Mobile devices must use an HTTPS Control Plane URL. HTTP is accepted only
- * for loopback development (simulator/emulator); a physical phone cannot use
- * its own 127.0.0.1 address to reach a Desktop host.
+ * for loopback development (simulator/emulator) and for a Desktop host on a
+ * private LAN IPv4 address (10/8, 172.16/12, 192.168/16), see ADR-022.
  */
 export function normalizeMobileApiBaseUrl(value: string): string {
-  const normalized = value.trim();
+  // RN's URL keeps the scheme's original case; lowercase it so RN and Node agree.
+  const normalized = value.trim().replace(/^https?:/i, scheme => scheme.toLowerCase());
   if (!normalized) {
     throw new Error("A mobile API base URL is required.");
   }
 
+  // Decided on the raw string before any URL parsing so RN and Node take the same path.
+  const httpAllowed = isAllowedMobileHttpBaseUrl(normalized);
+  if (normalized.startsWith("http:") && !httpAllowed) {
+    throw new Error(MOBILE_HTTP_POLICY_MESSAGE);
+  }
   let url: URL;
   try {
     url = new URL(normalized);
   } catch {
     throw new Error("The mobile API base URL must be an absolute URL.");
   }
-  const loopback = url.hostname === "localhost"
-    || url.hostname === "127.0.0.1"
-    || url.hostname === "[::1]"
-    || url.hostname === "::1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new Error("The mobile API base URL must use HTTPS (loopback HTTP is for development only).");
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && httpAllowed)) {
+    throw new Error(MOBILE_HTTP_POLICY_MESSAGE);
   }
   if (url.username || url.password || url.hash) {
     throw new Error("The mobile API base URL must not contain credentials or a fragment.");
   }
   url.search = "";
-  return url.toString().replace(/\/$/, "");
+  return url.toString().replace(/\/+$/, "");
+}
+
+const MOBILE_HTTP_POLICY_MESSAGE =
+  "The mobile API base URL must use HTTPS (HTTP is allowed only for loopback or a private LAN IPv4 address).";
+
+// Not URL.hostname: RN's regex URL reads "http://:@localhost:@evil.com" as localhost while
+// OkHttp connects to evil.com. So the whole authority must be exactly loopback or a strict
+// private dotted quad plus an optional port 1-65535; "@", "\" or any other character rejects.
+// Leading zeros are rejected because WHATWG reads them as octal.
+export function isAllowedMobileHttpBaseUrl(value: string): boolean {
+  const authority = /^http:\/\/([^/?#]*)/.exec(value)?.[1] ?? "";
+  const match = /^(?:localhost|127\.0\.0\.1|\[::1\]|(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2}))(?::([1-9]\d{0,4}))?$/.exec(authority);
+  if (!match || Number(match[5] ?? 1) > 65535) {
+    return false;
+  }
+  if (match[1] === undefined) {
+    return true; // loopback
+  }
+  const octets = match.slice(1, 5).map(Number);
+  const [a, b] = octets;
+  return octets.every(octet => octet <= 255)
+    && (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
 }
 
 export class MobileApiError extends Error {
