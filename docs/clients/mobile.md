@@ -141,13 +141,20 @@ the foreground (`MobileLifecycleController.enterForeground`), so the refresh
 token is sent in plain text to whichever host on that network holds the same IP
 and port. This is part of the trusted-network trade-off. What you can do today:
 
-- Before joining an untrusted network, tap **注销并撤销 Mobile 会话** in
-  Mobile. It revokes the session on the backend and clears the stored
-  credential; pair again with a new Desktop code when back home. Saving a
-  different Control Plane address also clears the stored credential (without
-  revoking it on the backend).
-- If the refresh token may already have leaked, tap the same button once the
-  phone is back on the home network to revoke that session, then pair again.
+- Before joining an untrusted network, tap **注销并撤销 Mobile 会话** while
+  the phone is still on the home network, then pair again with a new Desktop
+  code when back. Revoking on the backend needs the phone's session to still
+  authenticate: a 401/404 from the revoke call only clears the local
+  credential, so once the phone's credential is invalid or already cleared
+  (for example after a 401 on a refresh elsewhere) that session can no longer
+  be revoked from the phone. Saving a different Control Plane address, or
+  pairing again, also leaves the old session alive on the backend.
+- A leaked refresh token stays usable for up to 30 days
+  (`MobileSession:RefreshTokenLifetimeMs`) or until it is used once: each
+  refresh replaces it, and whoever refreshes gets a new 30-day token. It is
+  only useful to someone who can reach the Mac on port 5004; removing
+  `Kestrel.Endpoints.Lan` from `appsettings.local.json` (then restarting
+  Desktop) or blocking inbound connections in the macOS firewall cuts that off.
 - Desktop currently has no screen to list or revoke mobile sessions or disable
   mobile devices; revocation is only available from the phone.
 
