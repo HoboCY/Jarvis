@@ -35,6 +35,13 @@ import {
 } from "./message-time.js";
 import {
   SettingsView,
+  type SettingsKnowledgeDocument,
+  type SettingsKnowledgeFolder,
+  type SettingsKnowledgeFolderUpsertInput,
+  type SettingsKnowledgeNoteUpsertInput,
+  type SettingsKnowledgeSearchHit,
+  type SettingsKnowledgeStatus,
+  type SettingsKnowledgeUploadInput,
   type SettingsMcpServer,
   type SettingsMcpTestResult,
   type SettingsMcpUpsertInput,
@@ -858,6 +865,13 @@ export function App() {
   const [memoryFacts, setMemoryFacts] = useState<readonly SettingsMemoryItem[]>([]);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryQuery, setMemoryQuery] = useState("");
+  const [knowledgeStatus, setKnowledgeStatus] = useState<SettingsKnowledgeStatus | null>(null);
+  const [knowledgeDocuments, setKnowledgeDocuments] = useState<readonly SettingsKnowledgeDocument[]>([]);
+  const [knowledgeFolders, setKnowledgeFolders] = useState<readonly SettingsKnowledgeFolder[]>([]);
+  const [knowledgeSearchHits, setKnowledgeSearchHits] = useState<readonly SettingsKnowledgeSearchHit[]>([]);
+  const [knowledgeSearchMode, setKnowledgeSearchMode] = useState<string | null>(null);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledgeNotice, setKnowledgeNotice] = useState<string | undefined>();
   const [projectProfiles, setProjectProfiles] = useState<readonly SettingsProjectProfileItem[]>([]);
   const [projectProfilesBusy, setProjectProfilesBusy] = useState(false);
   const [projectProfilesNotice, setProjectProfilesNotice] = useState<string | undefined>();
@@ -2486,6 +2500,219 @@ export function App() {
     }
   }
 
+  async function refreshKnowledge(): Promise<void> {
+    if (
+      typeof window.jarvis.getKnowledgeStatus !== "function"
+      || typeof window.jarvis.listKnowledgeDocuments !== "function"
+      || typeof window.jarvis.listKnowledgeFolders !== "function"
+    ) {
+      return;
+    }
+    setKnowledgeBusy(true);
+    try {
+      const [statusRes, docsRes, foldersRes] = await Promise.all([
+        window.jarvis.getKnowledgeStatus() as Promise<SettingsKnowledgeStatus | null>,
+        window.jarvis.listKnowledgeDocuments({ limit: 100 }) as Promise<{ items?: SettingsKnowledgeDocument[] } | null>,
+        window.jarvis.listKnowledgeFolders() as Promise<{ items?: SettingsKnowledgeFolder[] } | null>
+      ]);
+      if (statusRes) {
+        setKnowledgeStatus(statusRes);
+      }
+      if (docsRes && Array.isArray(docsRes.items)) {
+        setKnowledgeDocuments(docsRes.items);
+      }
+      if (foldersRes && Array.isArray(foldersRes.items)) {
+        setKnowledgeFolders(foldersRes.items);
+      }
+    } catch {
+      // Ignore startup fetch errors until backend is connected.
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function reindexKnowledge(): Promise<void> {
+    if (typeof window.jarvis.reindexKnowledge !== "function") {
+      return;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      const result = await window.jarvis.reindexKnowledge() as { detail?: string } | null;
+      await refreshKnowledge();
+      setKnowledgeNotice(result?.detail ?? "向量索引补全完成。");
+    } catch (reason) {
+      setKnowledgeNotice(`索引失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function searchKnowledge(query: string, sourceKind?: string | null): Promise<void> {
+    if (typeof window.jarvis.searchKnowledge !== "function" || !query.trim()) {
+      return;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      const result = await window.jarvis.searchKnowledge({
+        query: query.trim(),
+        topK: 8,
+        sourceKind: sourceKind ?? null
+      }) as { searchMode?: string; hits?: SettingsKnowledgeSearchHit[] } | null;
+      setKnowledgeSearchMode(result?.searchMode ?? null);
+      setKnowledgeSearchHits(Array.isArray(result?.hits) ? result.hits : []);
+    } catch (reason) {
+      setKnowledgeNotice(`检索失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function saveKnowledgeNote(input: SettingsKnowledgeNoteUpsertInput): Promise<boolean> {
+    if (typeof window.jarvis.createKnowledgeNote !== "function") {
+      return false;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      if (input.documentId && typeof window.jarvis.updateKnowledgeNote === "function") {
+        await window.jarvis.updateKnowledgeNote({
+          documentId: input.documentId,
+          title: input.title,
+          content: input.content,
+          tags: input.tags
+        });
+      } else {
+        await window.jarvis.createKnowledgeNote({
+          title: input.title,
+          content: input.content,
+          tags: input.tags
+        });
+      }
+      await refreshKnowledge();
+      setKnowledgeNotice(`笔记「${input.title}」已保存到知识库。`);
+      return true;
+    } catch (reason) {
+      setKnowledgeNotice(`保存失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function uploadKnowledgeDocument(input: SettingsKnowledgeUploadInput): Promise<boolean> {
+    if (typeof window.jarvis.uploadKnowledgeDocument !== "function") {
+      return false;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      await window.jarvis.uploadKnowledgeDocument(input);
+      await refreshKnowledge();
+      setKnowledgeNotice(`文档「${input.fileName}」已上传并完成索引。`);
+      return true;
+    } catch (reason) {
+      setKnowledgeNotice(`上传失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function deleteKnowledgeDocument(documentId: string): Promise<void> {
+    if (typeof window.jarvis.deleteKnowledgeDocument !== "function") {
+      return;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      await window.jarvis.deleteKnowledgeDocument(documentId);
+      await refreshKnowledge();
+    } catch (reason) {
+      setKnowledgeNotice(`删除失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function saveKnowledgeFolder(input: SettingsKnowledgeFolderUpsertInput): Promise<boolean> {
+    if (typeof window.jarvis.createKnowledgeFolder !== "function") {
+      return false;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      if (input.sourceId && typeof window.jarvis.updateKnowledgeFolder === "function") {
+        await window.jarvis.updateKnowledgeFolder({
+          sourceId: input.sourceId,
+          name: input.name,
+          rootPath: input.rootPath,
+          includeExtensions: input.includeExtensions,
+          enabled: input.enabled,
+          autoSyncIntervalMinutes: input.autoSyncIntervalMinutes
+        });
+      } else {
+        await window.jarvis.createKnowledgeFolder({
+          name: input.name,
+          rootPath: input.rootPath,
+          includeExtensions: input.includeExtensions,
+          enabled: input.enabled,
+          autoSyncIntervalMinutes: input.autoSyncIntervalMinutes
+        });
+      }
+      await refreshKnowledge();
+      setKnowledgeNotice(`目录源「${input.name}」已保存。`);
+      return true;
+    } catch (reason) {
+      setKnowledgeNotice(`保存目录失败：${desktopActionMessage(reason)}`);
+      return false;
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function deleteKnowledgeFolder(sourceId: string): Promise<void> {
+    if (typeof window.jarvis.deleteKnowledgeFolder !== "function") {
+      return;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      await window.jarvis.deleteKnowledgeFolder(sourceId);
+      await refreshKnowledge();
+    } catch (reason) {
+      setKnowledgeNotice(`删除目录失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function syncKnowledgeFolder(sourceId: string): Promise<void> {
+    if (typeof window.jarvis.syncKnowledgeFolder !== "function") {
+      return;
+    }
+    setKnowledgeBusy(true);
+    setKnowledgeNotice(undefined);
+    try {
+      const result = await window.jarvis.syncKnowledgeFolder(sourceId) as { summary?: string } | null;
+      await refreshKnowledge();
+      setKnowledgeNotice(result?.summary ?? "目录同步完成。");
+    } catch (reason) {
+      setKnowledgeNotice(`同步失败：${desktopActionMessage(reason)}`);
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function pickKnowledgeFolderPath(): Promise<string | undefined> {
+    if (typeof window.jarvis.selectWorkspaceDirectory !== "function") {
+      return undefined;
+    }
+    const picked = await window.jarvis.selectWorkspaceDirectory();
+    return picked && !picked.canceled ? picked.path : undefined;
+  }
+
   async function refreshProjectProfiles(): Promise<void> {
     if (typeof window.jarvis.listProjectProfiles !== "function") {
       return;
@@ -2954,6 +3181,7 @@ export function App() {
     void refreshExternalActions();
     void refreshRoutines();
     void refreshMemoryFacts();
+    void refreshKnowledge();
     void refreshProjectProfiles();
     void refreshShortcuts();
     void refreshSkills();
@@ -3501,7 +3729,12 @@ export function App() {
           {activeView === "settings" ? (
             <SettingsView
               activeTab={settingsTab}
-              onTabChange={setSettingsTab}
+              onTabChange={tab => {
+                setSettingsTab(tab);
+                if (tab === "knowledge") {
+                  void refreshKnowledge();
+                }
+              }}
               onClose={() => {
                 setActiveView("workspace");
                 setActiveNav("assistant");
@@ -3565,6 +3798,23 @@ export function App() {
               onMemoryQueryChange={setMemoryQuery}
               onRefreshMemoryFacts={q => void refreshMemoryFacts(q)}
               onRetractMemoryFact={memoryId => void retractMemoryFact(memoryId)}
+              knowledgeStatus={knowledgeStatus}
+              knowledgeDocuments={knowledgeDocuments}
+              knowledgeFolders={knowledgeFolders}
+              knowledgeSearchHits={knowledgeSearchHits}
+              knowledgeSearchMode={knowledgeSearchMode}
+              knowledgeBusy={knowledgeBusy}
+              knowledgeNotice={knowledgeNotice}
+              onRefreshKnowledge={() => void refreshKnowledge()}
+              onReindexKnowledge={() => void reindexKnowledge()}
+              onSearchKnowledge={(query, sourceKind) => searchKnowledge(query, sourceKind)}
+              onSaveKnowledgeNote={input => saveKnowledgeNote(input)}
+              onUploadKnowledgeDocument={input => uploadKnowledgeDocument(input)}
+              onDeleteKnowledgeDocument={documentId => void deleteKnowledgeDocument(documentId)}
+              onSaveKnowledgeFolder={input => saveKnowledgeFolder(input)}
+              onDeleteKnowledgeFolder={sourceId => void deleteKnowledgeFolder(sourceId)}
+              onSyncKnowledgeFolder={sourceId => void syncKnowledgeFolder(sourceId)}
+              onPickKnowledgeFolderPath={() => pickKnowledgeFolderPath()}
               projectProfiles={projectProfiles}
               projectProfilesBusy={projectProfilesBusy}
               projectProfilesNotice={projectProfilesNotice}

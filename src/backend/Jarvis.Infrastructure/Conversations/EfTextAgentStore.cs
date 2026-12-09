@@ -1,4 +1,5 @@
 using Jarvis.Application.Conversations;
+using Jarvis.Application.Knowledge;
 using Jarvis.Application.Memory;
 using Jarvis.Application.Realtime;
 using Jarvis.Application.Reminders;
@@ -13,7 +14,8 @@ namespace Jarvis.Infrastructure.Conversations;
 public sealed class EfTextAgentStore(
     JarvisDbContext db,
     IMemoryStore memoryStore,
-    TimeProvider timeProvider) : ITextAgentStore
+    TimeProvider timeProvider,
+    IKnowledgeEmbeddingGenerator? embeddingGenerator = null) : ITextAgentStore
 {
     public async Task<ContextPackage?> GetContextAsync(
         Guid userId,
@@ -21,7 +23,8 @@ public sealed class EfTextAgentStore(
         ContextAssembler assembler,
         string fixedInstructions,
         long beforeSequence,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? queryText = null)
     {
         var conversation = await db.Conversations.AsNoTracking().SingleOrDefaultAsync(
             item => item.Id == conversationId && item.UserId == userId,
@@ -86,7 +89,34 @@ public sealed class EfTextAgentStore(
             .Take(20)
             .ToListAsync(cancellationToken);
 
-        var memoryFacts = await memoryStore.GetActiveForContextAsync(userId, cancellationToken, 100);
+        ReadOnlyMemory<float>? queryEmbedding = null;
+        string? embeddingModel = null;
+        if (!string.IsNullOrWhiteSpace(queryText)
+            && embeddingGenerator is { IsConfigured: true }
+            && await memoryStore.HasEmbeddedActiveFactsAsync(userId, cancellationToken))
+        {
+            try
+            {
+                var vectors = await embeddingGenerator.GenerateAsync([queryText.Trim()], cancellationToken);
+                if (vectors is { Count: > 0 } && vectors[0].Values.Length > 0)
+                {
+                    queryEmbedding = vectors[0].Values;
+                    embeddingModel = vectors[0].Model;
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Fall back to lexical/alphabetical memory selection.
+            }
+        }
+
+        var memoryFacts = await memoryStore.GetRelevantForContextAsync(
+            userId,
+            queryText,
+            queryEmbedding,
+            embeddingModel,
+            cancellationToken,
+            100);
         var memoryText = memoryFacts.Select(fact => $"{fact.Key}={fact.Value}").ToList();
         var taskText = activeTasks.Concat(recentTerminalTasks).Concat(unreadResults).ToList();
 

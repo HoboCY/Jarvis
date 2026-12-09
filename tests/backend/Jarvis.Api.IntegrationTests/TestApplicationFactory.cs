@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Jarvis.Application.Email;
+using Jarvis.Application.Knowledge;
 using Jarvis.Application.Outbox;
 using Jarvis.Infrastructure.Data;
 using Microsoft.AspNetCore.Hosting;
@@ -33,6 +34,7 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
     private readonly ISummaryProvider? _summaryProvider;
     private readonly ITextAgentChatClientFactory? _textAgentChatClientFactory;
     private readonly IReadOnlyList<IEmailProviderClient>? _emailProviders;
+    private readonly IKnowledgeEmbeddingGenerator? _knowledgeEmbeddingGenerator;
 
     public TestApplicationFactory()
         : this(null, true, null)
@@ -51,7 +53,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         IResponsesRuntime? responsesRuntime = null,
         ISummaryProvider? summaryProvider = null,
         ITextAgentChatClientFactory? textAgentChatClientFactory = null,
-        IReadOnlyList<IEmailProviderClient>? emailProviders = null)
+        IReadOnlyList<IEmailProviderClient>? emailProviders = null,
+        IKnowledgeEmbeddingGenerator? knowledgeEmbeddingGenerator = null)
     {
         DatabasePath = databasePath ?? Path.Combine(
             Path.GetTempPath(),
@@ -71,6 +74,7 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         _summaryProvider = summaryProvider;
         _textAgentChatClientFactory = textAgentChatClientFactory;
         _emailProviders = emailProviders;
+        _knowledgeEmbeddingGenerator = knowledgeEmbeddingGenerator;
     }
 
     public string DatabasePath { get; }
@@ -116,6 +120,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
             ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning",
             ["DeepSeek:ApiKey"] = "test-deepseek-key",
             ["DeepSeek:BaseUrl"] = "https://api.deepseek.com/",
+            ["Knowledge:SyncWorkerEnabled"] = "false",
+            ["Knowledge:EmbeddingProvider"] = "None",
             ["Diagnostics:AllowTestServerLoopback"] = "true"
         };
         if (_workerDeviceId is not null)
@@ -195,6 +201,14 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
                 {
                     services.AddSingleton(provider);
                 }
+            });
+        }
+        if (_knowledgeEmbeddingGenerator is not null)
+        {
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IKnowledgeEmbeddingGenerator>();
+                services.AddSingleton(_knowledgeEmbeddingGenerator);
             });
         }
     }

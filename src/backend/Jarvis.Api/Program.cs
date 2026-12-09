@@ -10,6 +10,7 @@ using Jarvis.Api.Conversations;
 using Jarvis.Api.Approvals;
 using Jarvis.Api.Devices;
 using Jarvis.Api.Email;
+using Jarvis.Api.Knowledge;
 using Jarvis.Api.Mcp;
 using Jarvis.Api.Outbox;
 using Jarvis.Api.Realtime;
@@ -178,6 +179,9 @@ builder.Services.AddOpenApi(options =>
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.StartsWith(
                 "api/v1/project-profiles",
+                StringComparison.OrdinalIgnoreCase) == true
+            || context.Description.RelativePath?.StartsWith(
+                "api/v1/knowledge",
                 StringComparison.OrdinalIgnoreCase) == true
             || context.Description.RelativePath?.EndsWith(
                 "/start",
@@ -413,6 +417,7 @@ app.MapRoutineEndpoints();
 app.MapAttachmentEndpoints();
 app.MapProjectProfileEndpoints();
 app.MapSkillEndpoints();
+app.MapKnowledgeEndpoints();
 app.MapMobilePairingEndpoints();
 app.MapHub<ClientHub>("/hubs/client").RequireAuthorization();
 app.MapHub<DeviceHub>("/hubs/device").RequireAuthorization(AuthenticationConstants.DevicePolicy);

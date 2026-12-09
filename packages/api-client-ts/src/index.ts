@@ -143,6 +143,36 @@ export type UserSecretListResponse =
   paths["/api/v1/secrets"]["get"]["responses"][200]["content"]["application/json"];
 export type UpsertUserSecretRequest =
   NonNullable<paths["/api/v1/secrets/{name}"]["put"]["requestBody"]>["content"]["application/json"];
+export type KnowledgeStatusResponse =
+  paths["/api/v1/knowledge/status"]["get"]["responses"][200]["content"]["application/json"];
+export type KnowledgeReindexResponse =
+  paths["/api/v1/knowledge/reindex"]["post"]["responses"][200]["content"]["application/json"];
+export type KnowledgeDocumentResponse =
+  paths["/api/v1/knowledge/documents"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type KnowledgeDocumentListResponse =
+  paths["/api/v1/knowledge/documents"]["get"]["responses"][200]["content"]["application/json"];
+export type KnowledgeDocumentDetailResponse =
+  paths["/api/v1/knowledge/documents/{documentId}"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertKnowledgeNoteRequest =
+  NonNullable<paths["/api/v1/knowledge/notes"]["post"]["requestBody"]>["content"]["application/json"];
+export type UploadKnowledgeDocumentRequest =
+  NonNullable<paths["/api/v1/knowledge/documents/upload"]["post"]["requestBody"]>["content"]["application/json"];
+export type IngestAttachmentKnowledgeRequest =
+  NonNullable<paths["/api/v1/knowledge/attachments/{attachmentId}/ingest"]["post"]["requestBody"]>["content"]["application/json"];
+export type KnowledgeSearchRequest =
+  NonNullable<paths["/api/v1/knowledge/search"]["post"]["requestBody"]>["content"]["application/json"];
+export type KnowledgeSearchHitResponse =
+  paths["/api/v1/knowledge/search"]["post"]["responses"][200]["content"]["application/json"]["hits"][number];
+export type KnowledgeSearchResponse =
+  paths["/api/v1/knowledge/search"]["post"]["responses"][200]["content"]["application/json"];
+export type KnowledgeFolderSourceResponse =
+  paths["/api/v1/knowledge/folders"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
+export type KnowledgeFolderSourceListResponse =
+  paths["/api/v1/knowledge/folders"]["get"]["responses"][200]["content"]["application/json"];
+export type UpsertKnowledgeFolderSourceRequest =
+  NonNullable<paths["/api/v1/knowledge/folders"]["post"]["requestBody"]>["content"]["application/json"];
+export type KnowledgeFolderSyncResponse =
+  paths["/api/v1/knowledge/folders/{sourceId}/sync"]["post"]["responses"][200]["content"]["application/json"];
 
 export async function getDesktopDevice(
   baseUrl: string,

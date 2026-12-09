@@ -6,6 +6,7 @@ using Jarvis.Application.Calendar;
 using Jarvis.Application.Devices;
 using Jarvis.Application.Email;
 using Jarvis.Application.Identity;
+using Jarvis.Application.Knowledge;
 using Jarvis.Application.Mcp;
 using Jarvis.Application.Memory;
 using Jarvis.Application.Mobile;
@@ -27,6 +28,7 @@ using Jarvis.Infrastructure.Conversations;
 using Jarvis.Infrastructure.Data;
 using Jarvis.Infrastructure.Email;
 using Jarvis.Infrastructure.Idempotency;
+using Jarvis.Infrastructure.Knowledge;
 using Jarvis.Infrastructure.Mcp;
 using Jarvis.Infrastructure.Outbox;
 using Jarvis.Infrastructure.Notifications;
@@ -310,6 +312,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAgentToolPlugin, RoutineToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, ProjectProfileToolsPlugin>();
         services.AddScoped<IAgentToolPlugin, SkillToolsPlugin>();
+        services.AddScoped<IAgentToolPlugin, KnowledgeToolsPlugin>();
         services.AddScoped<ISkillStore, EfSkillStore>();
         services.AddScoped<IUserSecretStore, EfUserSecretStore>();
         services.AddSingleton<ISkillScriptRunner, ProcessSkillScriptRunner>();
@@ -377,6 +380,19 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<MemoryService>();
         services.AddScoped<EfMemoryStore>();
         services.AddScoped<IMemoryStore>(serviceProvider => serviceProvider.GetRequiredService<EfMemoryStore>());
+
+        services.AddOptions<KnowledgeOptions>()
+            .Bind(configuration.GetSection(KnowledgeOptions.SectionName))
+            .Validate(options => options.EmbeddingTimeoutSeconds is >= 3 and <= 120, "Knowledge:EmbeddingTimeoutSeconds must be between 3 and 120.")
+            .Validate(options => options.SyncWorkerPollingIntervalMs is >= 1_000 and <= 3_600_000, "Knowledge:SyncWorkerPollingIntervalMs must be between 1000 and 3600000.")
+            .Validate(options => options.MaxFolderFilesPerSource is >= 1 and <= 10_000, "Knowledge:MaxFolderFilesPerSource must be between 1 and 10000.")
+            .ValidateOnStart();
+        services.AddSingleton<IKnowledgeEmbeddingGenerator, OpenAiCompatibleEmbeddingGenerator>();
+        services.AddSingleton<IKnowledgeFolderReader, FileSystemKnowledgeFolderReader>();
+        services.AddScoped<EfKnowledgeStore>();
+        services.AddScoped<IKnowledgeStore>(serviceProvider => serviceProvider.GetRequiredService<EfKnowledgeStore>());
+        services.AddScoped<KnowledgeService>();
+        services.AddHostedService<KnowledgeSyncHostedService>();
         services.AddOptions<OutboxOptions>()
             .Bind(configuration.GetSection(OutboxOptions.SectionName))
             .Validate(options => options.PollingIntervalMs >= 100, "Outbox:PollingIntervalMs must be at least 100ms.")

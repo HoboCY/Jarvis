@@ -44,4 +44,29 @@ public interface IMemoryStore
         Guid userId,
         CancellationToken cancellationToken,
         int maxItems = 100);
+
+    Task<IReadOnlyList<MemoryFactContextItem>> GetRelevantForContextAsync(
+        Guid userId,
+        string? queryText,
+        ReadOnlyMemory<float>? queryEmbedding,
+        string? embeddingModel,
+        CancellationToken cancellationToken,
+        int maxItems = 100);
+
+    Task<bool> HasEmbeddedActiveFactsAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<(Guid Id, string Key, string Value)>> ListActiveMissingEmbeddingAsync(
+        Guid userId,
+        int limit,
+        CancellationToken cancellationToken);
+
+    Task UpdateEmbeddingsAsync(
+        IReadOnlyList<(Guid Id, byte[] EmbeddingBytes, string Model, int Dimensions)> updates,
+        CancellationToken cancellationToken);
+
+    Task<(int ActiveCount, int EmbeddedCount)> GetEmbeddingCountsAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
 }

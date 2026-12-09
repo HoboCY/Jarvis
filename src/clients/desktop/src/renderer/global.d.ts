@@ -128,6 +128,62 @@ interface Window {
     runRoutineNow?: (routineId: string) => Promise<unknown>;
     listMemoryFacts?: (query?: string) => Promise<unknown>;
     retractMemoryFact?: (memoryId: string) => Promise<unknown>;
+    getKnowledgeStatus?: () => Promise<unknown>;
+    reindexKnowledge?: () => Promise<unknown>;
+    searchKnowledge?: (input: {
+      query: string;
+      topK?: number;
+      sourceKind?: string | null;
+      tag?: string | null;
+    }) => Promise<unknown>;
+    listKnowledgeDocuments?: (input?: {
+      sourceKind?: string | null;
+      tag?: string | null;
+      limit?: number;
+    }) => Promise<unknown>;
+    getKnowledgeDocument?: (documentId: string) => Promise<unknown>;
+    createKnowledgeNote?: (input: {
+      title: string;
+      content: string;
+      tags?: string[];
+    }) => Promise<unknown>;
+    updateKnowledgeNote?: (input: {
+      documentId: string;
+      title: string;
+      content: string;
+      tags?: string[];
+    }) => Promise<unknown>;
+    uploadKnowledgeDocument?: (input: {
+      fileName: string;
+      contentType: string;
+      base64Data: string;
+      title?: string | null;
+      tags?: string[];
+    }) => Promise<unknown>;
+    ingestAttachmentToKnowledge?: (input: {
+      attachmentId: string;
+      title?: string | null;
+      tags?: string[];
+    }) => Promise<unknown>;
+    deleteKnowledgeDocument?: (documentId: string) => Promise<unknown>;
+    listKnowledgeFolders?: () => Promise<unknown>;
+    createKnowledgeFolder?: (input: {
+      name: string;
+      rootPath: string;
+      includeExtensions?: string[];
+      enabled?: boolean;
+      autoSyncIntervalMinutes?: number;
+    }) => Promise<unknown>;
+    updateKnowledgeFolder?: (input: {
+      sourceId: string;
+      name: string;
+      rootPath: string;
+      includeExtensions?: string[];
+      enabled?: boolean;
+      autoSyncIntervalMinutes?: number;
+    }) => Promise<unknown>;
+    deleteKnowledgeFolder?: (sourceId: string) => Promise<unknown>;
+    syncKnowledgeFolder?: (sourceId: string) => Promise<unknown>;
     readClipboardText?: () => Promise<{ text: string }>;
     readClipboardPayload?: () => Promise<
       | {

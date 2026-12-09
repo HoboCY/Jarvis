@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Jarvis.Application.Knowledge;
 using Jarvis.Contracts;
 
 namespace Jarvis.Application.Memory;
 
-public sealed class MemoryService(IMemoryStore store)
+public sealed class MemoryService(
+    IMemoryStore store,
+    IKnowledgeEmbeddingGenerator? embeddingGenerator = null)
 {
     private const int MaxIdempotencyKeyLength = 200;
     private const int MaxKeyLength = 200;
@@ -46,13 +49,38 @@ public sealed class MemoryService(IMemoryStore store)
             Key = request.Key.Trim(),
             Value = request.Value.Trim()
         };
-        return await store.SaveAsync(
+        var result = await store.SaveAsync(
             userId,
             idempotencyKey!.Trim(),
             RequestHash.Create(normalized),
             normalized,
             allowSensitive,
             cancellationToken);
+
+        if (result.Status == MemoryOperationStatus.Succeeded
+            && result.Value is { MemoryId: var memoryId }
+            && embeddingGenerator is { IsConfigured: true })
+        {
+            try
+            {
+                var vectors = await embeddingGenerator.GenerateAsync(
+                    [$"{normalized.Key}: {normalized.Value}"],
+                    cancellationToken);
+                if (vectors is { Count: > 0 } && vectors[0].Values.Length > 0)
+                {
+                    var vec = vectors[0];
+                    await store.UpdateEmbeddingsAsync(
+                        [(memoryId, VectorMath.ToBytes(vec.Values), vec.Model, vec.Dimensions)],
+                        cancellationToken);
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Best-effort embedding enrichment must never fail memory persistence.
+            }
+        }
+
+        return result;
     }
 
     public async Task<MemoryOperation<MemoryFactRetractResponse>> RetractAsync(
@@ -87,17 +115,66 @@ public sealed class MemoryService(IMemoryStore store)
         CancellationToken cancellationToken)
     {
         var boundedLimit = Math.Clamp(limit <= 0 ? 50 : limit, 1, 200);
-        var items = await store.GetActiveForContextAsync(userId, cancellationToken, maxItems: 200);
         var trimmedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
 
-        var filtered = trimmedQuery is null
-            ? items
-            : items.Where(item =>
-                item.Key.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
-                || item.Value.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase));
+        IReadOnlyList<MemoryFactContextItem> selected;
+        if (trimmedQuery is null)
+        {
+            selected = await store.GetActiveForContextAsync(userId, cancellationToken, maxItems: 200);
+        }
+        else
+        {
+            var allItems = await store.GetActiveForContextAsync(userId, cancellationToken, maxItems: 200);
+            var substringMatches = allItems
+                .Where(item =>
+                    item.Key.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
+                    || item.Value.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            ReadOnlyMemory<float>? queryEmbedding = null;
+            string? embeddingModel = null;
+            if (embeddingGenerator is { IsConfigured: true }
+                && await store.HasEmbeddedActiveFactsAsync(userId, cancellationToken))
+            {
+                try
+                {
+                    var vectors = await embeddingGenerator.GenerateAsync([trimmedQuery], cancellationToken);
+                    if (vectors is { Count: > 0 } && vectors[0].Values.Length > 0)
+                    {
+                        queryEmbedding = vectors[0].Values;
+                        embeddingModel = vectors[0].Model;
+                    }
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Fall back to lexical/substring matching.
+                }
+            }
+
+            if (queryEmbedding is not null)
+            {
+                var semanticMatches = await store.GetRelevantForContextAsync(
+                    userId,
+                    trimmedQuery,
+                    queryEmbedding,
+                    embeddingModel,
+                    cancellationToken,
+                    maxItems: boundedLimit);
+                var seen = new HashSet<Guid>(substringMatches.Select(m => m.MemoryId));
+                foreach (var match in semanticMatches)
+                {
+                    if (seen.Add(match.MemoryId))
+                    {
+                        substringMatches.Add(match);
+                    }
+                }
+            }
+
+            selected = substringMatches;
+        }
 
         return new MemoryFactListResponse(
-            filtered
+            selected
                 .Take(boundedLimit)
                 .Select(item => new MemoryFactItemResponse(
                     item.MemoryId,

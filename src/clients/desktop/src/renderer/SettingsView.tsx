@@ -16,6 +16,7 @@ import {
 import {
   Activity,
   ArrowLeft,
+  BookOpen,
   Brain,
   Clock,
   FolderOpen,
@@ -26,9 +27,11 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Search,
   Smartphone,
   Sparkles,
-  Trash2
+  Trash2,
+  Upload
 } from "lucide-react";
 import type { DesktopActionState } from "./control-panel.js";
 import type { DesktopDiagnostics } from "./diagnostics.js";
@@ -42,7 +45,88 @@ import type { DesktopRealtimeStatus, DesktopRealtimeWakeState } from "./realtime
 
 const { Title, Text } = Typography;
 
-export type SettingsTab = "email" | "mcp" | "skills" | "routines" | "memory" | "workspace" | "appearance" | "voice" | "system";
+export type SettingsTab = "email" | "mcp" | "skills" | "routines" | "memory" | "knowledge" | "workspace" | "appearance" | "voice" | "system";
+
+export type SettingsKnowledgeStatus = {
+  documentCount: number;
+  chunkCount: number;
+  embeddedChunkCount: number;
+  folderSourceCount: number;
+  activeMemoryCount: number;
+  embeddedMemoryCount: number;
+  embeddingConfigured: boolean;
+  embeddingProvider: string;
+  embeddingModel: string | null;
+};
+
+export type SettingsKnowledgeDocument = {
+  id: string;
+  folderSourceId: string | null;
+  sourceKind: string;
+  title: string;
+  contentType: string;
+  sourceRef: string | null;
+  tags: string[];
+  chunkCount: number;
+  contentLength: number;
+  status: string;
+  lastError: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export type SettingsKnowledgeSearchHit = {
+  documentId: string;
+  chunkId: string;
+  documentTitle: string;
+  sourceKind: string;
+  sourceRef: string | null;
+  headingPath: string | null;
+  chunkIndex: number;
+  snippet: string;
+  score: number;
+  ftsScore: number | null;
+  vectorScore: number | null;
+  tags: string[];
+};
+
+export type SettingsKnowledgeFolder = {
+  id: string;
+  name: string;
+  rootPath: string;
+  includeExtensions: string[];
+  enabled: boolean;
+  autoSyncIntervalMinutes: number;
+  lastSyncedAtMs: number | null;
+  lastSyncSummary: string | null;
+  lastSyncError: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export type SettingsKnowledgeNoteUpsertInput = {
+  documentId?: string;
+  title: string;
+  content: string;
+  tags?: string[];
+};
+
+export type SettingsKnowledgeUploadInput = {
+  fileName: string;
+  contentType: string;
+  base64Data: string;
+  title?: string | null;
+  tags?: string[];
+};
+
+export type SettingsKnowledgeFolderUpsertInput = {
+  sourceId?: string;
+  name: string;
+  rootPath: string;
+  includeExtensions?: string[];
+  enabled: boolean;
+  autoSyncIntervalMinutes: number;
+};
 export type ThemePreference = "dark" | "light" | "system";
 
 export type SettingsSkillItem = {
@@ -319,6 +403,24 @@ export type SettingsViewProps = Readonly<{
   onRefreshMemoryFacts?: (query?: string) => void;
   onRetractMemoryFact?: (memoryId: string) => void;
 
+  knowledgeStatus?: SettingsKnowledgeStatus | null;
+  knowledgeDocuments?: readonly SettingsKnowledgeDocument[];
+  knowledgeFolders?: readonly SettingsKnowledgeFolder[];
+  knowledgeSearchHits?: readonly SettingsKnowledgeSearchHit[];
+  knowledgeSearchMode?: string | null;
+  knowledgeBusy?: boolean;
+  knowledgeNotice?: string;
+  onRefreshKnowledge?: () => void;
+  onReindexKnowledge?: () => void;
+  onSearchKnowledge?: (query: string, sourceKind?: string | null) => Promise<void> | void;
+  onSaveKnowledgeNote?: (input: SettingsKnowledgeNoteUpsertInput) => Promise<boolean> | void;
+  onUploadKnowledgeDocument?: (input: SettingsKnowledgeUploadInput) => Promise<boolean> | void;
+  onDeleteKnowledgeDocument?: (documentId: string) => void;
+  onSaveKnowledgeFolder?: (input: SettingsKnowledgeFolderUpsertInput) => Promise<boolean> | void;
+  onDeleteKnowledgeFolder?: (sourceId: string) => void;
+  onSyncKnowledgeFolder?: (sourceId: string) => void;
+  onPickKnowledgeFolderPath?: () => Promise<string | undefined>;
+
   projectProfiles?: readonly SettingsProjectProfileItem[];
   projectProfilesBusy?: boolean;
   projectProfilesNotice?: string;
@@ -406,6 +508,7 @@ const settingsMenuItems: ReadonlyArray<{
   { key: "skills", label: "技能与密钥", icon: Sparkles },
   { key: "routines", label: "定时简报", icon: Clock },
   { key: "memory", label: "长期记忆", icon: Brain },
+  { key: "knowledge", label: "知识库", icon: BookOpen },
   { key: "workspace", label: "工作区与权限", icon: FolderOpen },
   { key: "appearance", label: "外观与快捷键", icon: Palette },
   { key: "voice", label: "语音与上下文", icon: Mic },
@@ -476,6 +579,23 @@ export function SettingsView(props: SettingsViewProps) {
     onMemoryQueryChange,
     onRefreshMemoryFacts,
     onRetractMemoryFact,
+    knowledgeStatus = null,
+    knowledgeDocuments = [],
+    knowledgeFolders = [],
+    knowledgeSearchHits = [],
+    knowledgeSearchMode = null,
+    knowledgeBusy = false,
+    knowledgeNotice,
+    onRefreshKnowledge,
+    onReindexKnowledge,
+    onSearchKnowledge,
+    onSaveKnowledgeNote,
+    onUploadKnowledgeDocument,
+    onDeleteKnowledgeDocument,
+    onSaveKnowledgeFolder,
+    onDeleteKnowledgeFolder,
+    onSyncKnowledgeFolder,
+    onPickKnowledgeFolderPath,
     projectProfiles = [],
     projectProfilesBusy = false,
     projectProfilesNotice,
@@ -832,6 +952,28 @@ export function SettingsView(props: SettingsViewProps) {
                 onQueryChange={onMemoryQueryChange}
                 onRefresh={onRefreshMemoryFacts}
                 onRetract={onRetractMemoryFact}
+              />
+            ) : null}
+
+            {activeTab === "knowledge" ? (
+              <KnowledgeSettingsSection
+                status={knowledgeStatus}
+                documents={knowledgeDocuments}
+                folders={knowledgeFolders}
+                searchHits={knowledgeSearchHits}
+                searchMode={knowledgeSearchMode}
+                busy={knowledgeBusy}
+                notice={knowledgeNotice}
+                onRefresh={onRefreshKnowledge}
+                onReindex={onReindexKnowledge}
+                onSearch={onSearchKnowledge}
+                onSaveNote={onSaveKnowledgeNote}
+                onUploadDocument={onUploadKnowledgeDocument}
+                onDeleteDocument={onDeleteKnowledgeDocument}
+                onSaveFolder={onSaveKnowledgeFolder}
+                onDeleteFolder={onDeleteKnowledgeFolder}
+                onSyncFolder={onSyncKnowledgeFolder}
+                onPickFolderPath={onPickKnowledgeFolderPath}
               />
             ) : null}
 
@@ -2503,6 +2645,403 @@ function ProjectProfilesSettingsSection(props: {
               {editingId ? "保存预设" : "添加预设"}
             </Button>
           </div>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function KnowledgeSettingsSection(props: {
+  status: SettingsKnowledgeStatus | null;
+  documents: readonly SettingsKnowledgeDocument[];
+  folders: readonly SettingsKnowledgeFolder[];
+  searchHits: readonly SettingsKnowledgeSearchHit[];
+  searchMode: string | null;
+  busy: boolean;
+  notice?: string;
+  onRefresh?: () => void;
+  onReindex?: () => void;
+  onSearch?: (query: string, sourceKind?: string | null) => Promise<void> | void;
+  onSaveNote?: (input: SettingsKnowledgeNoteUpsertInput) => Promise<boolean> | void;
+  onUploadDocument?: (input: SettingsKnowledgeUploadInput) => Promise<boolean> | void;
+  onDeleteDocument?: (documentId: string) => void;
+  onSaveFolder?: (input: SettingsKnowledgeFolderUpsertInput) => Promise<boolean> | void;
+  onDeleteFolder?: (sourceId: string) => void;
+  onSyncFolder?: (sourceId: string) => void;
+  onPickFolderPath?: () => Promise<string | undefined>;
+}) {
+  const {
+    status,
+    documents,
+    folders,
+    searchHits,
+    searchMode,
+    busy,
+    notice,
+    onRefresh,
+    onReindex,
+    onSearch,
+    onSaveNote,
+    onUploadDocument,
+    onDeleteDocument,
+    onSaveFolder,
+    onDeleteFolder,
+    onSyncFolder,
+    onPickFolderPath
+  } = props;
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+
+  const [folderName, setFolderName] = useState("");
+  const [folderPath, setFolderPath] = useState("");
+  const [folderExtensions, setFolderExtensions] = useState(".md, .txt, .pdf, .cs, .ts");
+  const [folderInterval, setFolderInterval] = useState(30);
+  const [folderEnabled, setFolderEnabled] = useState(true);
+
+  const [noteTitle, setNoteTitle] = useState("");
+  const [noteContent, setNoteContent] = useState("");
+  const [noteTags, setNoteTags] = useState("");
+
+  async function handlePickFolder(): Promise<void> {
+    if (!onPickFolderPath) {
+      return;
+    }
+    const picked = await onPickFolderPath();
+    if (picked) {
+      setFolderPath(picked);
+      if (!folderName.trim()) {
+        const parts = picked.split(/[/\\]/).filter(Boolean);
+        const last = parts[parts.length - 1];
+        if (last) {
+          setFolderName(last);
+        }
+      }
+    }
+  }
+
+  async function handleAddFolder(): Promise<void> {
+    if (!onSaveFolder || !folderName.trim() || !folderPath.trim()) {
+      return;
+    }
+    const saved = await onSaveFolder({
+      name: folderName.trim(),
+      rootPath: folderPath.trim(),
+      includeExtensions: parseRuleList(folderExtensions),
+      enabled: folderEnabled,
+      autoSyncIntervalMinutes: folderInterval
+    });
+    if (saved !== false) {
+      setFolderName("");
+      setFolderPath("");
+    }
+  }
+
+  async function handleAddNote(): Promise<void> {
+    if (!onSaveNote || !noteTitle.trim() || !noteContent.trim()) {
+      return;
+    }
+    const saved = await onSaveNote({
+      title: noteTitle.trim(),
+      content: noteContent.trim(),
+      tags: parseRuleList(noteTags)
+    });
+    if (saved !== false) {
+      setNoteTitle("");
+      setNoteContent("");
+      setNoteTags("");
+    }
+  }
+
+  async function handleFileSelect(event: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onUploadDocument) {
+      return;
+    }
+    const buffer = await file.arrayBuffer();
+    const base64Data = arrayBufferToBase64(buffer);
+    const contentType = file.type || (file.name.toLowerCase().endsWith(".pdf")
+      ? "application/pdf"
+      : file.name.toLowerCase().endsWith(".md")
+        ? "text/markdown"
+        : "text/plain");
+    await onUploadDocument({
+      fileName: file.name,
+      contentType,
+      base64Data,
+      title: file.name
+    });
+  }
+
+  const filteredDocuments = sourceFilter === "all"
+    ? documents
+    : documents.filter(doc => doc.sourceKind === sourceFilter);
+
+  return (
+    <>
+      <Card
+        className="settings-card"
+        title="知识库状态与混合检索（FTS5 + Embedding）"
+        extra={
+          <Space size={8}>
+            {onReindex ? (
+              <Button size="small" onClick={onReindex} loading={busy}>
+                补全向量索引
+              </Button>
+            ) : null}
+            {onRefresh ? (
+              <Button size="small" icon={<RefreshCw size={13} />} onClick={onRefresh} loading={busy}>
+                刷新
+              </Button>
+            ) : null}
+          </Space>
+        }
+      >
+        <div className="settings-list">
+          <Space size={8} wrap>
+            <Tag color="blue">文档：{status?.documentCount ?? documents.length}</Tag>
+            <Tag>分块：{status?.chunkCount ?? 0}</Tag>
+            <Tag color={status?.embeddingConfigured ? "success" : "default"}>
+              {status?.embeddingConfigured
+                ? `向量：${status.embeddingProvider} / ${status.embeddingModel ?? ""}`
+                : "向量：未配置（自动降级 FTS5）"}
+            </Tag>
+            <Tag>已向量化分块：{status?.embeddedChunkCount ?? 0}/{status?.chunkCount ?? 0}</Tag>
+            <Tag>已向量化记忆：{status?.embeddedMemoryCount ?? 0}/{status?.activeMemoryCount ?? 0}</Tag>
+          </Space>
+
+          <Space.Compact style={{ width: "100%", marginTop: 8 }}>
+            <Input
+              placeholder="输入关键词或自然语言问题测试检索，例如：Obsidian 规范 / DMIT 账单"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              onPressEnter={() => void onSearch?.(searchQuery, sourceFilter === "all" ? null : sourceFilter)}
+            />
+            <Button
+              type="primary"
+              icon={<Search size={14} />}
+              loading={busy}
+              disabled={!searchQuery.trim()}
+              onClick={() => void onSearch?.(searchQuery, sourceFilter === "all" ? null : sourceFilter)}
+            >
+              检索
+            </Button>
+          </Space.Compact>
+
+          {searchMode ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              本次检索模式：<Tag>{searchMode}</Tag> · 命中 {searchHits.length} 条
+            </Text>
+          ) : null}
+
+          {searchHits.length > 0 ? (
+            <div className="settings-list" style={{ marginTop: 6 }}>
+              {searchHits.map(hit => (
+                <div key={hit.chunkId} className="settings-row" style={{ alignItems: "flex-start" }}>
+                  <div className="settings-row-info" style={{ flex: 1 }}>
+                    <Space size={6} wrap>
+                      <Text strong>{hit.documentTitle}</Text>
+                      <Tag>{hit.sourceKind}</Tag>
+                      {hit.headingPath ? <Tag color="geekblue">{hit.headingPath}</Tag> : null}
+                      <Tag color="green">score={hit.score.toFixed(4)}</Tag>
+                    </Space>
+                    <Text type="secondary" style={{ display: "block", marginTop: 4, whiteSpace: "pre-wrap" }}>
+                      {hit.snippet}
+                    </Text>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {notice ? <Alert style={{ marginTop: 8 }} type="info" showIcon title={notice} /> : null}
+        </div>
+      </Card>
+
+      <Card className="settings-card" title="本地目录同步（如 Obsidian / 文档目录）">
+        <div className="settings-list">
+          {folders.length > 0 ? (
+            folders.map(folder => (
+              <div key={folder.id} className="settings-row" style={{ alignItems: "flex-start" }}>
+                <div className="settings-row-info" style={{ flex: 1 }}>
+                  <Space size={8} wrap>
+                    <Text strong>{folder.name}</Text>
+                    <Tag color={folder.enabled ? "success" : "default"}>{folder.enabled ? "自动同步" : "仅手动"}</Tag>
+                    <Tag>{folder.autoSyncIntervalMinutes} 分钟</Tag>
+                  </Space>
+                  <Text code style={{ display: "block", marginTop: 4 }}>{folder.rootPath}</Text>
+                  {folder.lastSyncSummary ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>{folder.lastSyncSummary}</Text>
+                  ) : null}
+                  {folder.lastSyncError ? (
+                    <Text type="danger" style={{ fontSize: 12, display: "block" }}>{folder.lastSyncError}</Text>
+                  ) : null}
+                </div>
+                <Space size={6}>
+                  <Button size="small" icon={<RefreshCw size={12} />} loading={busy} onClick={() => onSyncFolder?.(folder.id)}>
+                    立即同步
+                  </Button>
+                  <Button size="small" danger icon={<Trash2 size={12} />} loading={busy} onClick={() => onDeleteFolder?.(folder.id)} />
+                </Space>
+              </div>
+            ))
+          ) : (
+            <Text type="secondary">尚未添加本地目录。添加后将按内容哈希增量索引 MD/TXT/PDF/代码文件。</Text>
+          )}
+
+          <Divider style={{ margin: "10px 0" }} />
+
+          <div className="settings-row">
+            <Text type="secondary">名称</Text>
+            <Input style={{ width: 280 }} placeholder="例如 Obsidian 笔记库" value={folderName} onChange={e => setFolderName(e.target.value)} />
+          </div>
+          <div className="settings-row">
+            <Text type="secondary">本地绝对路径</Text>
+            <Space size={6}>
+              <Input style={{ width: 260 }} placeholder="/Users/.../ObsidianVault" value={folderPath} onChange={e => setFolderPath(e.target.value)} />
+              {onPickFolderPath ? (
+                <Button icon={<FolderOpen size={13} />} onClick={() => void handlePickFolder()}>选择</Button>
+              ) : null}
+            </Space>
+          </div>
+          <div className="settings-row">
+            <Text type="secondary">扩展名</Text>
+            <Input style={{ width: 280 }} value={folderExtensions} onChange={e => setFolderExtensions(e.target.value)} />
+          </div>
+          <div className="settings-row">
+            <Text type="secondary">自动同步间隔（分钟）</Text>
+            <Input
+              type="number"
+              style={{ width: 120 }}
+              min={0}
+              max={10080}
+              value={folderInterval}
+              onChange={e => setFolderInterval(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div className="settings-row">
+            <Text type="secondary">启用定时同步</Text>
+            <Switch checked={folderEnabled} onChange={setFolderEnabled} />
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <Button
+              type="primary"
+              icon={<Plus size={13} />}
+              loading={busy}
+              disabled={!folderName.trim() || !folderPath.trim()}
+              onClick={() => void handleAddFolder()}
+            >
+              添加同步目录
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      <Card
+        className="settings-card"
+        title="新建笔记与上传文档"
+        extra={
+          onUploadDocument ? (
+            <label style={{ cursor: "pointer" }}>
+              <input
+                type="file"
+                accept=".md,.txt,.pdf,.json,.yaml,.yml,.cs,.ts,.tsx,.js,.py"
+                style={{ display: "none" }}
+                onChange={e => void handleFileSelect(e)}
+              />
+              <Button size="small" icon={<Upload size={13} />} style={{ pointerEvents: "none" }}>
+                上传文档（MD/TXT/PDF/代码）
+              </Button>
+            </label>
+          ) : null
+        }
+      >
+        <div className="settings-list">
+          <div className="settings-row">
+            <Text type="secondary">笔记标题</Text>
+            <Input style={{ width: 320 }} placeholder="例如 服务器维护手册" value={noteTitle} onChange={e => setNoteTitle(e.target.value)} />
+          </div>
+          <div className="settings-row">
+            <Text type="secondary">标签（逗号分隔）</Text>
+            <Input style={{ width: 320 }} placeholder="例如 运维, 服务器" value={noteTags} onChange={e => setNoteTags(e.target.value)} />
+          </div>
+          <div className="settings-field-group">
+            <Text type="secondary">Markdown 正文</Text>
+            <Input.TextArea
+              rows={4}
+              placeholder="支持 Markdown 标题分段（# / ##），会自动按段落切片索引…"
+              value={noteContent}
+              onChange={e => setNoteContent(e.target.value)}
+            />
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <Button
+              type="primary"
+              icon={<Plus size={13} />}
+              loading={busy}
+              disabled={!noteTitle.trim() || !noteContent.trim()}
+              onClick={() => void handleAddNote()}
+            >
+              保存笔记
+            </Button>
+          </div>
+
+          <Divider style={{ margin: "10px 0" }} />
+
+          <div className="settings-row">
+            <Text strong>已入库文档（{filteredDocuments.length}）</Text>
+            <Select
+              size="small"
+              style={{ width: 150 }}
+              value={sourceFilter}
+              onChange={setSourceFilter}
+              options={[
+                { value: "all", label: "全部来源" },
+                { value: "note", label: "手动笔记" },
+                { value: "upload", label: "上传文档" },
+                { value: "attachment", label: "会话附件" },
+                { value: "localFolder", label: "本地目录" }
+              ]}
+            />
+          </div>
+
+          {filteredDocuments.length > 0 ? (
+            filteredDocuments.map(doc => (
+              <div key={doc.id} className="settings-row" style={{ alignItems: "flex-start" }}>
+                <div className="settings-row-info" style={{ flex: 1 }}>
+                  <Space size={6} wrap>
+                    <Text strong>{doc.title}</Text>
+                    <Tag>{doc.sourceKind}</Tag>
+                    <Tag>{doc.chunkCount} 分块</Tag>
+                    {doc.tags.map(tag => <Tag key={tag} color="blue">{tag}</Tag>)}
+                  </Space>
+                  {doc.sourceRef ? (
+                    <Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 2 }}>{doc.sourceRef}</Text>
+                  ) : null}
+                </div>
+                <Button
+                  size="small"
+                  danger
+                  icon={<Trash2 size={13} />}
+                  loading={busy}
+                  onClick={() => onDeleteDocument?.(doc.id)}
+                />
+              </div>
+            ))
+          ) : (
+            <Text type="secondary">暂无知识库文档。</Text>
+          )}
         </div>
       </Card>
     </>

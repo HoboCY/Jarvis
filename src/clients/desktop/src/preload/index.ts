@@ -148,6 +148,77 @@ const jarvisApi = {
     invoke("backend:listMemoryFacts", { query }),
   retractMemoryFact: (memoryId: string): Promise<unknown> =>
     invoke("backend:retractMemoryFact", { memoryId }),
+  getKnowledgeStatus: (): Promise<unknown> =>
+    invoke("backend:getKnowledgeStatus"),
+  reindexKnowledge: (): Promise<unknown> =>
+    invoke("backend:reindexKnowledge"),
+  searchKnowledge: (input: {
+    query: string;
+    topK?: number;
+    sourceKind?: string | null;
+    tag?: string | null;
+  }): Promise<unknown> =>
+    invoke("backend:searchKnowledge", input),
+  listKnowledgeDocuments: (input?: {
+    sourceKind?: string | null;
+    tag?: string | null;
+    limit?: number;
+  }): Promise<unknown> =>
+    invoke("backend:listKnowledgeDocuments", input ?? {}),
+  getKnowledgeDocument: (documentId: string): Promise<unknown> =>
+    invoke("backend:getKnowledgeDocument", { documentId }),
+  createKnowledgeNote: (input: {
+    title: string;
+    content: string;
+    tags?: string[];
+  }): Promise<unknown> =>
+    invoke("backend:createKnowledgeNote", input),
+  updateKnowledgeNote: (input: {
+    documentId: string;
+    title: string;
+    content: string;
+    tags?: string[];
+  }): Promise<unknown> =>
+    invoke("backend:updateKnowledgeNote", input),
+  uploadKnowledgeDocument: (input: {
+    fileName: string;
+    contentType: string;
+    base64Data: string;
+    title?: string | null;
+    tags?: string[];
+  }): Promise<unknown> =>
+    invoke("backend:uploadKnowledgeDocument", input),
+  ingestAttachmentToKnowledge: (input: {
+    attachmentId: string;
+    title?: string | null;
+    tags?: string[];
+  }): Promise<unknown> =>
+    invoke("backend:ingestAttachmentToKnowledge", input),
+  deleteKnowledgeDocument: (documentId: string): Promise<unknown> =>
+    invoke("backend:deleteKnowledgeDocument", { documentId }),
+  listKnowledgeFolders: (): Promise<unknown> =>
+    invoke("backend:listKnowledgeFolders"),
+  createKnowledgeFolder: (input: {
+    name: string;
+    rootPath: string;
+    includeExtensions?: string[];
+    enabled?: boolean;
+    autoSyncIntervalMinutes?: number;
+  }): Promise<unknown> =>
+    invoke("backend:createKnowledgeFolder", input),
+  updateKnowledgeFolder: (input: {
+    sourceId: string;
+    name: string;
+    rootPath: string;
+    includeExtensions?: string[];
+    enabled?: boolean;
+    autoSyncIntervalMinutes?: number;
+  }): Promise<unknown> =>
+    invoke("backend:updateKnowledgeFolder", input),
+  deleteKnowledgeFolder: (sourceId: string): Promise<unknown> =>
+    invoke("backend:deleteKnowledgeFolder", { sourceId }),
+  syncKnowledgeFolder: (sourceId: string): Promise<unknown> =>
+    invoke("backend:syncKnowledgeFolder", { sourceId }),
   readClipboardText: (): Promise<{ text: string }> =>
     invoke("desktop:readClipboardText"),
   readClipboardPayload: (): Promise<unknown> =>

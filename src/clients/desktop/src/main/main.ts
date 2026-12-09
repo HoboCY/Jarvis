@@ -1550,6 +1550,117 @@ if (!app.requestSingleInstanceLock()) {
       const memoryId = requiredString(input.memoryId, "memoryId");
       return requestBackend(`/api/v1/memory-facts/${encodeURIComponent(memoryId)}/retract`, "POST", {}, randomUUID());
     });
+    handleDesktopIpc("backend:getKnowledgeStatus", () =>
+      requestBackend("/api/v1/knowledge/status", "GET"));
+    handleDesktopIpc("backend:reindexKnowledge", () =>
+      requestBackend("/api/v1/knowledge/reindex", "POST", {}));
+    handleDesktopIpc("backend:searchKnowledge", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const query = requiredString(input.query, "query");
+      return requestBackend("/api/v1/knowledge/search", "POST", {
+        query,
+        topK: typeof input.topK === "number" ? input.topK : null,
+        sourceKind: typeof input.sourceKind === "string" && input.sourceKind.trim() ? input.sourceKind.trim() : null,
+        tag: typeof input.tag === "string" && input.tag.trim() ? input.tag.trim() : null
+      });
+    });
+    handleDesktopIpc("backend:listKnowledgeDocuments", (_event, value: unknown) => {
+      const input = value && typeof value === "object" ? value as Record<string, unknown> : {};
+      const params = new URLSearchParams();
+      if (typeof input.sourceKind === "string" && input.sourceKind.trim()) {
+        params.set("sourceKind", input.sourceKind.trim());
+      }
+      if (typeof input.tag === "string" && input.tag.trim()) {
+        params.set("tag", input.tag.trim());
+      }
+      if (typeof input.limit === "number" && input.limit > 0) {
+        params.set("limit", String(Math.floor(input.limit)));
+      }
+      const qs = params.toString();
+      return requestBackend(`/api/v1/knowledge/documents${qs ? `?${qs}` : ""}`, "GET");
+    });
+    handleDesktopIpc("backend:getKnowledgeDocument", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const documentId = requiredString(input.documentId, "documentId");
+      return requestBackend(`/api/v1/knowledge/documents/${encodeURIComponent(documentId)}`, "GET");
+    });
+    handleDesktopIpc("backend:createKnowledgeNote", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/knowledge/notes", "POST", {
+        title: requiredString(input.title, "title"),
+        content: requiredString(input.content, "content"),
+        tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : []
+      });
+    });
+    handleDesktopIpc("backend:updateKnowledgeNote", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const documentId = requiredString(input.documentId, "documentId");
+      return requestBackend(`/api/v1/knowledge/notes/${encodeURIComponent(documentId)}`, "PUT", {
+        title: requiredString(input.title, "title"),
+        content: requiredString(input.content, "content"),
+        tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : []
+      });
+    });
+    handleDesktopIpc("backend:uploadKnowledgeDocument", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/knowledge/documents/upload", "POST", {
+        fileName: requiredString(input.fileName, "fileName"),
+        contentType: requiredString(input.contentType, "contentType"),
+        base64Data: requiredString(input.base64Data, "base64Data"),
+        title: typeof input.title === "string" && input.title.trim() ? input.title.trim() : null,
+        tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : []
+      });
+    });
+    handleDesktopIpc("backend:ingestAttachmentToKnowledge", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const attachmentId = requiredString(input.attachmentId, "attachmentId");
+      return requestBackend(`/api/v1/knowledge/attachments/${encodeURIComponent(attachmentId)}/ingest`, "POST", {
+        title: typeof input.title === "string" && input.title.trim() ? input.title.trim() : null,
+        tags: Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : []
+      });
+    });
+    handleDesktopIpc("backend:deleteKnowledgeDocument", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const documentId = requiredString(input.documentId, "documentId");
+      return requestBackend(`/api/v1/knowledge/documents/${encodeURIComponent(documentId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:listKnowledgeFolders", () =>
+      requestBackend("/api/v1/knowledge/folders", "GET"));
+    handleDesktopIpc("backend:createKnowledgeFolder", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      return requestBackend("/api/v1/knowledge/folders", "POST", {
+        name: requiredString(input.name, "name"),
+        rootPath: requiredString(input.rootPath, "rootPath"),
+        includeExtensions: Array.isArray(input.includeExtensions)
+          ? input.includeExtensions.filter((e): e is string => typeof e === "string")
+          : null,
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        autoSyncIntervalMinutes: typeof input.autoSyncIntervalMinutes === "number" ? input.autoSyncIntervalMinutes : 30
+      });
+    });
+    handleDesktopIpc("backend:updateKnowledgeFolder", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const sourceId = requiredString(input.sourceId, "sourceId");
+      return requestBackend(`/api/v1/knowledge/folders/${encodeURIComponent(sourceId)}`, "PUT", {
+        name: requiredString(input.name, "name"),
+        rootPath: requiredString(input.rootPath, "rootPath"),
+        includeExtensions: Array.isArray(input.includeExtensions)
+          ? input.includeExtensions.filter((e): e is string => typeof e === "string")
+          : null,
+        enabled: typeof input.enabled === "boolean" ? input.enabled : true,
+        autoSyncIntervalMinutes: typeof input.autoSyncIntervalMinutes === "number" ? input.autoSyncIntervalMinutes : 30
+      });
+    });
+    handleDesktopIpc("backend:deleteKnowledgeFolder", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const sourceId = requiredString(input.sourceId, "sourceId");
+      return requestBackend(`/api/v1/knowledge/folders/${encodeURIComponent(sourceId)}`, "DELETE");
+    });
+    handleDesktopIpc("backend:syncKnowledgeFolder", (_event, value: unknown) => {
+      const input = requiredBody(value);
+      const sourceId = requiredString(input.sourceId, "sourceId");
+      return requestBackend(`/api/v1/knowledge/folders/${encodeURIComponent(sourceId)}/sync`, "POST", {});
+    });
     handleDesktopIpc("desktop:readClipboardText", async () => {
       const raw = await clipboard.readText();
       const text = typeof raw === "string" ? raw : "";

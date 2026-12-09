@@ -6,6 +6,7 @@ using Jarvis.Domain.Devices;
 using Jarvis.Domain.Email;
 using Jarvis.Domain.Idempotency;
 using Jarvis.Domain.Identity;
+using Jarvis.Domain.Knowledge;
 using Jarvis.Domain.Outbox;
 using Jarvis.Domain.Notifications;
 using Jarvis.Domain.Memory;
@@ -79,6 +80,12 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
 
     public DbSet<UserSecret> UserSecrets => Set<UserSecret>();
 
+    public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
+
+    public DbSet<KnowledgeChunk> KnowledgeChunks => Set<KnowledgeChunk>();
+
+    public DbSet<KnowledgeFolderSource> KnowledgeFolderSources => Set<KnowledgeFolderSource>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<User>(entity =>
@@ -146,6 +153,7 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
             entity.Property(fact => fact.Key).HasMaxLength(200).IsRequired();
             entity.Property(fact => fact.ValueJson).HasMaxLength(100_000).IsRequired();
             entity.Property(fact => fact.Confidence).IsRequired();
+            entity.Property(fact => fact.EmbeddingModel).HasMaxLength(128);
             entity.HasIndex(fact => new { fact.UserId, fact.Key })
                 .HasFilter("Status = 0")
                 .IsUnique();
@@ -622,6 +630,72 @@ public sealed class JarvisDbContext(DbContextOptions<JarvisDbContext> options) :
                 .HasForeignKey(secret => secret.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
             ConfigureVersion(entity.Property(secret => secret.Version));
+        });
+
+        modelBuilder.Entity<KnowledgeFolderSource>(entity =>
+        {
+            entity.ToTable("KnowledgeFolderSources");
+            entity.HasKey(source => source.Id);
+            entity.Property(source => source.Name).HasMaxLength(100).IsRequired();
+            entity.Property(source => source.RootPath).HasMaxLength(1_000).IsRequired();
+            entity.Property(source => source.IncludeExtensionsJson).HasMaxLength(4_000).IsRequired();
+            entity.Property(source => source.LastSyncSummary).HasMaxLength(500);
+            entity.Property(source => source.LastSyncError).HasMaxLength(1_000);
+            entity.HasIndex(source => new { source.UserId, source.Name }).IsUnique();
+            entity.HasIndex(source => new { source.Enabled, source.LastSyncedAtMs });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(source => source.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(source => source.Version));
+        });
+
+        modelBuilder.Entity<KnowledgeDocument>(entity =>
+        {
+            entity.ToTable("KnowledgeDocuments");
+            entity.HasKey(doc => doc.Id);
+            entity.Property(doc => doc.SourceKind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(doc => doc.Title).HasMaxLength(256).IsRequired();
+            entity.Property(doc => doc.Content).HasMaxLength(500_000).IsRequired();
+            entity.Property(doc => doc.ContentType).HasMaxLength(128).IsRequired();
+            entity.Property(doc => doc.SourceRef).HasMaxLength(1_000);
+            entity.Property(doc => doc.ContentSha256).HasMaxLength(64).IsRequired();
+            entity.Property(doc => doc.TagsJson).HasMaxLength(4_000).IsRequired();
+            entity.Property(doc => doc.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(doc => doc.LastError).HasMaxLength(1_000);
+            entity.HasIndex(doc => new { doc.UserId, doc.UpdatedAtMs });
+            entity.HasIndex(doc => new { doc.UserId, doc.FolderSourceId });
+            entity.HasIndex(doc => new { doc.UserId, doc.SourceKind, doc.SourceRef })
+                .IsUnique()
+                .HasFilter("\"SourceRef\" IS NOT NULL");
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(doc => doc.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<KnowledgeFolderSource>()
+                .WithMany()
+                .HasForeignKey(doc => doc.FolderSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+            ConfigureVersion(entity.Property(doc => doc.Version));
+        });
+
+        modelBuilder.Entity<KnowledgeChunk>(entity =>
+        {
+            entity.ToTable("KnowledgeChunks");
+            entity.HasKey(chunk => chunk.Id);
+            entity.Property(chunk => chunk.HeadingPath).HasMaxLength(512);
+            entity.Property(chunk => chunk.Content).HasMaxLength(16_000).IsRequired();
+            entity.Property(chunk => chunk.EmbeddingModel).HasMaxLength(128);
+            entity.HasIndex(chunk => new { chunk.DocumentId, chunk.ChunkIndex }).IsUnique();
+            entity.HasIndex(chunk => new { chunk.UserId, chunk.EmbeddingModel });
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(chunk => chunk.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<KnowledgeDocument>()
+                .WithMany()
+                .HasForeignKey(chunk => chunk.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 

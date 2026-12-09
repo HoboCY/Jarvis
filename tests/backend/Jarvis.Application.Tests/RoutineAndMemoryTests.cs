@@ -198,5 +198,15 @@ public sealed class RoutineAndMemoryTests
             throw new NotSupportedException();
         public Task<IReadOnlyList<MemoryFactContextItem>> GetActiveForContextAsync(Guid userId, CancellationToken cancellationToken, int maxItems = 100) =>
             Task.FromResult(items);
+        public Task<IReadOnlyList<MemoryFactContextItem>> GetRelevantForContextAsync(Guid userId, string? queryText, ReadOnlyMemory<float>? queryEmbedding, string? embeddingModel, CancellationToken cancellationToken, int maxItems = 100) =>
+            Task.FromResult(items);
+        public Task<bool> HasEmbeddedActiveFactsAsync(Guid userId, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
+        public Task<IReadOnlyList<(Guid Id, string Key, string Value)>> ListActiveMissingEmbeddingAsync(Guid userId, int limit, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<(Guid Id, string Key, string Value)>>([]);
+        public Task UpdateEmbeddingsAsync(IReadOnlyList<(Guid Id, byte[] EmbeddingBytes, string Model, int Dimensions)> updates, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+        public Task<(int ActiveCount, int EmbeddedCount)> GetEmbeddingCountsAsync(Guid userId, CancellationToken cancellationToken) =>
+            Task.FromResult((items.Count, 0));
     }
 }

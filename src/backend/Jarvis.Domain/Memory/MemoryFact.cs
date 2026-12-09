@@ -66,6 +66,12 @@ public sealed class MemoryFact
 
     public long UpdatedAtMs { get; private set; }
 
+    public byte[]? EmbeddingBytes { get; private set; }
+
+    public string? EmbeddingModel { get; private set; }
+
+    public int? EmbeddingDimensions { get; private set; }
+
     public long Version { get; private set; }
 
     public static MemoryFact CreateDirect(
@@ -140,5 +146,21 @@ public sealed class MemoryFact
         UpdatedAtMs = nowMs;
         Version++;
         return true;
+    }
+
+    public void SetEmbedding(byte[] embeddingBytes, string model, int dimensions)
+    {
+        ArgumentNullException.ThrowIfNull(embeddingBytes);
+        if (embeddingBytes.Length == 0)
+        {
+            throw new ArgumentException("Embedding bytes cannot be empty.", nameof(embeddingBytes));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(dimensions, 0);
+
+        EmbeddingBytes = embeddingBytes;
+        EmbeddingModel = model.Trim();
+        EmbeddingDimensions = dimensions;
     }
 }

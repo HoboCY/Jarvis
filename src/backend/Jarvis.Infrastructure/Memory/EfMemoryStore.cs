@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Jarvis.Application.Knowledge;
 using Jarvis.Application.Memory;
 using Jarvis.Contracts;
 using Jarvis.Domain.Conversations;
@@ -227,6 +228,135 @@ public sealed class EfMemoryStore(
             fact.Sensitive,
             fact.Version,
             fact.Id)).ToArray();
+    }
+
+    public async Task<IReadOnlyList<MemoryFactContextItem>> GetRelevantForContextAsync(
+        Guid userId,
+        string? queryText,
+        ReadOnlyMemory<float>? queryEmbedding,
+        string? embeddingModel,
+        CancellationToken cancellationToken,
+        int maxItems = 100)
+    {
+        maxItems = Math.Clamp(maxItems, 1, 500);
+        if (string.IsNullOrWhiteSpace(queryText) && (queryEmbedding is null || queryEmbedding.Value.IsEmpty))
+        {
+            return await GetActiveForContextAsync(userId, cancellationToken, maxItems);
+        }
+
+        var facts = await db.MemoryFacts
+            .AsNoTracking()
+            .Where(fact => fact.UserId == userId
+                && fact.Status == MemoryFactStatus.Active
+                && !fact.Sensitive)
+            .OrderByDescending(fact => fact.UpdatedAtMs)
+            .ThenBy(fact => fact.Key)
+            .Take(500)
+            .ToListAsync(cancellationToken);
+
+        var querySpan = queryEmbedding is { IsEmpty: false } ? queryEmbedding.Value.Span : ReadOnlySpan<float>.Empty;
+        var hasVector = !querySpan.IsEmpty && !string.IsNullOrWhiteSpace(embeddingModel);
+
+        var scored = new List<(MemoryFact Fact, string Value, double Score)>(facts.Count);
+        foreach (var fact in facts)
+        {
+            var value = DeserializeValue(fact.ValueJson);
+            var lexical = CjkSearchTokenizer.ComputeLexicalOverlap(queryText, $"{fact.Key} {value}");
+
+            var vectorSim = 0d;
+            if (hasVector
+                && fact.EmbeddingBytes is { Length: > 0 }
+                && string.Equals(fact.EmbeddingModel, embeddingModel, StringComparison.Ordinal))
+            {
+                var sim = VectorMath.CosineSimilarity(querySpan, VectorMath.FromBytes(fact.EmbeddingBytes));
+                if (sim > 0f)
+                {
+                    vectorSim = sim;
+                }
+            }
+
+            var combined = vectorSim * 0.7 + lexical * 0.3;
+            scored.Add((fact, value, combined));
+        }
+
+        return scored
+            .OrderByDescending(item => item.Score)
+            .ThenByDescending(item => item.Fact.UpdatedAtMs)
+            .ThenBy(item => item.Fact.Key, StringComparer.Ordinal)
+            .Take(maxItems)
+            .Select(item => new MemoryFactContextItem(
+                item.Fact.Key,
+                item.Value,
+                item.Fact.Sensitive,
+                item.Fact.Version,
+                item.Fact.Id))
+            .ToArray();
+    }
+
+    public Task<bool> HasEmbeddedActiveFactsAsync(
+        Guid userId,
+        CancellationToken cancellationToken) =>
+        db.MemoryFacts.AsNoTracking().AnyAsync(
+            fact => fact.UserId == userId
+                && fact.Status == MemoryFactStatus.Active
+                && !fact.Sensitive
+                && fact.EmbeddingBytes != null,
+            cancellationToken);
+
+    public async Task<IReadOnlyList<(Guid Id, string Key, string Value)>> ListActiveMissingEmbeddingAsync(
+        Guid userId,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.MemoryFacts.AsNoTracking()
+            .Where(fact => fact.UserId == userId
+                && fact.Status == MemoryFactStatus.Active
+                && !fact.Sensitive
+                && fact.EmbeddingBytes == null)
+            .OrderByDescending(fact => fact.UpdatedAtMs)
+            .Take(Math.Clamp(limit, 1, 500))
+            .Select(fact => new { fact.Id, fact.Key, fact.ValueJson })
+            .ToListAsync(cancellationToken);
+
+        return rows.Select(r => (r.Id, r.Key, DeserializeValue(r.ValueJson))).ToArray();
+    }
+
+    public async Task UpdateEmbeddingsAsync(
+        IReadOnlyList<(Guid Id, byte[] EmbeddingBytes, string Model, int Dimensions)> updates,
+        CancellationToken cancellationToken)
+    {
+        if (updates.Count == 0)
+        {
+            return;
+        }
+
+        var ids = updates.Select(u => u.Id).ToArray();
+        var facts = await db.MemoryFacts
+            .Where(fact => ids.Contains(fact.Id))
+            .ToDictionaryAsync(fact => fact.Id, cancellationToken);
+
+        foreach (var (id, bytes, model, dimensions) in updates)
+        {
+            if (facts.TryGetValue(id, out var fact))
+            {
+                fact.SetEmbedding(bytes, model, dimensions);
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<(int ActiveCount, int EmbeddedCount)> GetEmbeddingCountsAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var active = await db.MemoryFacts.CountAsync(
+            fact => fact.UserId == userId && fact.Status == MemoryFactStatus.Active && !fact.Sensitive,
+            cancellationToken);
+        var embedded = await db.MemoryFacts.CountAsync(
+            fact => fact.UserId == userId && fact.Status == MemoryFactStatus.Active && !fact.Sensitive && fact.EmbeddingBytes != null,
+            cancellationToken);
+        return (active, embedded);
     }
 
     private static string DeserializeValue(string valueJson)
