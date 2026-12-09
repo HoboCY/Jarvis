@@ -506,6 +506,11 @@ export default function App(): React.JSX.Element {
       setStatus("请先输入 Control Plane 地址。");
       return;
     }
+    // The pairing code is for the address in the box; until it is saved the session still points at the old one.
+    if (apiBaseUrlInput.trim() !== apiBaseUrl) {
+      setStatus("请先保存 Control Plane 地址。");
+      return;
+    }
     setStatus("配对中…");
     try {
       await services.session.exchange(pairingCode, {
