@@ -10,6 +10,9 @@ The repository pins Node `24.19.0` and pnpm `10.24.0`.
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm --filter @jarvis/contracts-ts build
+pnpm --filter @jarvis/realtime-agent build
+pnpm --filter @jarvis/api-client-ts build
 pnpm --filter @jarvis/mobile typecheck
 pnpm --filter @jarvis/mobile test
 pnpm --filter @jarvis/mobile bundle:android
@@ -26,6 +29,7 @@ The `main` CI workflow performs the two native compile gates independently:
 ```sh
 cd src/clients/mobile/android
 ./gradlew :app:assembleDebug --no-daemon --stacktrace
+./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon --stacktrace
 
 cd ../ios
 pod install
@@ -48,11 +52,15 @@ evidence.
 
 ## Pairing and endpoint configuration
 
-1. In the Desktop app, open **Mobile 配对** and select **生成手机配对码**.
+1. In the Desktop app, open **设置 → 系统诊断与配对 → 移动端配对** and select
+   **生成配对码**.
 2. Enter the one-time code in Mobile before it expires.
-3. On first launch, enter the Control Plane base URL and save it. A physical
-   phone must use a reachable HTTPS hostname or address; the phone's own
-   `127.0.0.1` is not the Desktop host. Loopback HTTP is accepted only for
+3. On first launch, enter the Control Plane base URL and save it. On the same
+   Wi-Fi a physical phone can use the computer's LAN address over plain HTTP,
+   for example `http://192.168.1.10:5004`; HTTP is accepted only for loopback
+   and private IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`,
+   `192.168.0.0/16`). Any public hostname or address must use HTTPS. The
+   phone's own `127.0.0.1` is not the Desktop host; loopback HTTP is only for
    simulator/emulator development.
 4. Mobile exchanges the code anonymously, stores only its rotated refresh
    credential in `react-native-keychain`, and keeps the access token in memory.
@@ -60,10 +68,97 @@ evidence.
    boundary.
 
 The pairing code is single-use and short-lived. The Desktop bearer creates it;
-the mobile bearer cannot create another pairing. The device list only returns
+the mobile bearer cannot create another pairing. Each pairing creates a new
+device record on the backend, and device names must be unique per user, so
+Mobile sends `Jarvis Mobile <random suffix>` instead of a fixed name. The device list only returns
 safe device projections. Select a Desktop device in Mobile when submitting a
 `localFiles` task; Realtime client-secret bootstrap always uses the paired
 Mobile device identity and does not require a Desktop device to be online.
+
+### Install the standalone Android APK
+
+The `android-native` CI job (runs on `main`, `workflow_dispatch`, or a PR with
+the `full-matrix` label) uploads a release APK as the `jarvis-android-release`
+artifact (`app-release.apk`, arm64-v8a and armeabi-v7a). It embeds the JS
+bundle, so it starts without Metro. The debug artifact
+`jarvis-phase9a-android-debug` still needs a running Metro server. Both are
+signed with the repository's public debug keystore; this signature is for
+sideloading on your own device only. The release APK installs over an existing
+install only when the phone is arm64-v8a or armeabi-v7a, the installed app has
+the same application ID and signature, and its versionCode is not higher than
+the release APK's.
+
+### Reach the Mac Desktop backend over the LAN
+
+The packaged Mac Desktop starts its bundled backend on `http://127.0.0.1:5004`
+only. To let a phone on the same Wi-Fi reach it:
+
+1. Add a Kestrel endpoint to
+   `~/Library/Application Support/Jarvis/appsettings.local.json` (merge it into
+   any existing content):
+
+   ```json
+   { "Kestrel": { "Endpoints": { "Lan": { "Url": "http://0.0.0.0:5004" } } } }
+   ```
+
+   The Kestrel endpoint overrides the backend's `--urls` loopback binding;
+   `0.0.0.0` still includes loopback, so Desktop keeps working.
+2. Restart Desktop.
+3. Allow the Jarvis backend through the macOS firewall when prompted (or in
+   **System Settings → Network → Firewall**).
+4. In Mobile, save `http://<Mac LAN IP>:5004` and pair with a fresh Desktop
+   pairing code.
+
+Reserve a fixed IP for the Mac in the router. If the Mac's IP changes, enter
+the new address in Mobile and pair again (saving an address clears the stored
+credential). The pairing code, tokens and conversation content travel
+unencrypted on the LAN, so use this only on a trusted home network; use an
+HTTPS endpoint anywhere else.
+
+`0.0.0.0` means every IPv4 interface on the Mac, and the binding stays active
+after the Mac joins another network; whether that network can reach port 5004
+depends on its routing and on the macOS firewall. Before taking the Mac to an
+untrusted network, remove `Kestrel.Endpoints.Lan` and restart Desktop, or block
+incoming connections in the macOS firewall.
+
+What protects each part of the backend once it listens on the LAN:
+
+- No credential at all: `GET /api/v1/phase0/health` (always returns ready) and
+  `GET /openapi/v1.json` (the API shape, no data).
+- Credential carried in the request body or query: pairing-code exchange (an
+  unexpired, unused one-time code), mobile session refresh (session ID plus
+  refresh token), and the email OAuth callback (a valid `state`).
+- Every other business endpoint and both SignalR hubs require the Desktop
+  credential, a mobile access token or a device credential. The `LocalOnly`
+  policy (for example issuing a pairing code) checks only for the Desktop
+  credential, not where the request comes from.
+- `/api/v1/diagnostics`, `/health/live` and `/health/ready` additionally
+  require a loopback caller on top of authentication.
+
+**Phone on another network.** If the phone joins a different Wi-Fi that uses
+the same private address range, Mobile refreshes its session when it returns to
+the foreground (`MobileLifecycleController.enterForeground`), so the refresh
+token is sent in plain text to whichever host on that network holds the same IP
+and port. This is part of the trusted-network trade-off. What you can do today:
+
+- Before joining an untrusted network, tap **注销并撤销 Mobile 会话** while
+  the phone is still on the home network, then pair again with a new Desktop
+  code when back. Revoking on the backend needs the phone's session to still
+  authenticate: a 401/404 from the revoke call only clears the local
+  credential, so once the phone's credential is invalid or already cleared
+  (for example after a 401 on a refresh elsewhere) that session can no longer
+  be revoked from the phone. Saving a different Control Plane address, or
+  pairing again, also leaves the old session alive on the backend.
+- A leaked refresh token stays usable for up to 30 days
+  (`MobileSession:RefreshTokenLifetimeMs`) or until it is used once: each
+  refresh replaces it, and whoever refreshes gets a new 30-day token. It is
+  only useful to someone who can reach the Mac on port 5004; removing
+  `Kestrel.Endpoints.Lan` from `appsettings.local.json` (then restarting
+  Desktop) or blocking inbound connections in the macOS firewall cuts that off.
+- Desktop currently has no screen to list or revoke mobile sessions or disable
+  mobile devices; revocation is only available from the phone.
+
+See [ADR-022](../adr/ADR-022-mobile-lan-http-control-plane.md).
 
 ## Voice, text and recovery
 
@@ -123,12 +218,21 @@ pnpm test:secret-scan
 ```
 
 The mobile gate checks pinned dependencies, React Native package conditions,
-native microphone/network permissions, HTTPS/cleartext policy, the custom
+native microphone/network permissions, the cleartext policy (the manifest must
+not hard-code `usesCleartextTraffic="true"`, must reference
+`@xml/network_security_config`, and that config must not trust user-installed
+certificates), the custom
 transport boundary, source/bundle key patterns, and forbidden browser
 transport/global registration or Node built-ins. The SDK's shared export may
 contain an unused browser transport symbol in the vendor bundle; the gate
 rejects invocation/global registration, while Mobile always injects its own
 transport.
+
+Android permits cleartext at the system level through the network security
+config, because the platform cannot scope it to IP ranges. The real boundary is
+`normalizeMobileApiBaseUrl`: HTTPS everywhere, HTTP only for loopback and
+private IPv4 literals. Other outbound calls (Realtime WebRTC endpoint, mailbox
+OAuth URL) keep their own HTTPS checks.
 
 Native Gradle/Xcode compilation is proven for commit
 `957c3882a2734a70e905ce4db21d8602a71ba894` by

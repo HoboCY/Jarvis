@@ -546,6 +546,10 @@ test("CI pre-merge Full Matrix is label-gated, emits bounded evidence, and prese
 
   assert.match(jobSection(workflow, "e2e"), /needs: backend-quality/);
   assert.match(jobSection(workflow, "android-native"), /needs: mobile-static/);
+  assert.match(jobSection(workflow, "android-native"), /:app:assembleRelease/,
+    "android-native must build a standalone release APK with the embedded JS bundle.");
+  assert.match(jobSection(workflow, "android-native"), /unzip -l \S*app-release\.apk assets\/index\.android\.bundle/,
+    "android-native must verify the release APK embeds assets/index.android.bundle.");
   assert.match(jobSection(workflow, "ios-native"), /needs: mobile-static/);
   assert.match(
     jobSection(workflow, "macos-release-smoke"),
@@ -602,6 +606,7 @@ test("CI pre-merge Full Matrix is label-gated, emits bounded evidence, and prese
     ["mobile-static", "Upload mobile static bundles"],
     ["e2e", "Upload E2E reports"],
     ["android-native", "Upload Android debug application"],
+    ["android-native", "Upload Android release application"],
     ["ios-native", "Upload iOS Simulator application"],
     ["macos-release-smoke", "Upload macOS release-test artifacts"],
     ["phase9a-verification-summary", "Upload remote verification evidence"]

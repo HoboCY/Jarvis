@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   MobileApiError,
   MobileApiSession,
+  isAllowedMobileHttpBaseUrl,
   normalizeMobileApiBaseUrl,
   type MobileCredentialStore,
   type StoredMobileRefreshCredential
@@ -34,10 +35,10 @@ class FakeCredentialStore implements MobileCredentialStore {
   }
 }
 
-function sessionResponse(accessToken = "jma_access", refreshToken = "jrefresh_rotated") {
+function sessionResponse(accessToken = "jma_access", refreshToken = "jrefresh_rotated", deviceId = "00000000-0000-7000-8000-000000000002") {
   return new Response(JSON.stringify({
     sessionId: firstSession.sessionId,
-    deviceId: "00000000-0000-7000-8000-000000000002",
+    deviceId,
     accessToken,
     accessTokenExpiresAtMs: Date.now() + 15_000,
     refreshToken,
@@ -62,6 +63,24 @@ test("MobileApiSession keeps access in memory and stores only the refresh creden
   assert.equal(credentials.value?.refreshToken, "jrefresh_from_exchange");
   assert.equal(requests[0]!.headers.get("Authorization"), null);
   assert.equal(requests[0]!.url, "https://jarvis.test/api/v1/mobile-pairings/exchange");
+});
+
+test("MobileApiSession exposes this phone's device ID from exchange and refresh until credentials are cleared", async () => {
+  const session = new MobileApiSession({
+    baseUrl: "https://jarvis.test",
+    credentials: new FakeCredentialStore(),
+    fetcher: async input => String(input).endsWith("/mobile-sessions/refresh")
+      ? sessionResponse("jma_refreshed", "jrefresh_refreshed", "device-from-refresh")
+      : sessionResponse("jma_exchanged", "jrefresh_exchanged", "device-from-exchange")
+  });
+
+  assert.equal(session.deviceId, undefined);
+  await session.exchange("jpair_code");
+  assert.equal(session.deviceId, "device-from-exchange");
+  assert.equal(await session.refresh(), true);
+  assert.equal(session.deviceId, "device-from-refresh");
+  await session.clearCredentials();
+  assert.equal(session.deviceId, undefined);
 });
 
 test("MobileApiSession serializes refresh and retries a write with the same idempotency key", async () => {
@@ -182,11 +201,59 @@ test("MobileApiSession preserves both credentials after a network revoke failure
   assert.equal(credentials.clears, 0);
 });
 
-test("MobileApiSession accepts HTTPS and only loopback HTTP development URLs", () => {
+test("MobileApiSession accepts HTTPS, loopback HTTP and private LAN IPv4 HTTP URLs only", () => {
   assert.equal(normalizeMobileApiBaseUrl("https://jarvis.example.test/"), "https://jarvis.example.test");
   assert.equal(normalizeMobileApiBaseUrl("http://127.0.0.1:5000/"), "http://127.0.0.1:5000");
-  assert.throws(() => normalizeMobileApiBaseUrl("http://192.168.1.10:5000"), /HTTPS/);
   assert.throws(() => normalizeMobileApiBaseUrl("https://user:pass@jarvis.example.test"), /credentials/);
+
+  for (const url of [
+    "http://192.168.1.10:5004",
+    "http://10.0.0.5:5004",
+    "http://172.16.0.1:5004",
+    "http://172.31.255.254"
+  ]) {
+    assert.equal(normalizeMobileApiBaseUrl(url), url);
+  }
+  assert.equal(normalizeMobileApiBaseUrl("http://192.168.1.10:5004/"), "http://192.168.1.10:5004");
+  // Idempotent: every trailing slash goes, so normalizing twice gives the same URL.
+  const once = normalizeMobileApiBaseUrl("http://192.168.1.10:5004//");
+  assert.equal(once, "http://192.168.1.10:5004");
+  assert.equal(normalizeMobileApiBaseUrl(once), once);
+  assert.equal(normalizeMobileApiBaseUrl("HTTP://192.168.1.10:5004"), "http://192.168.1.10:5004");
+  assert.equal(normalizeMobileApiBaseUrl("HTTPS://jarvis.example.test"), "https://jarvis.example.test");
+  for (const url of ["http://localhost:5004", "http://127.0.0.1:5004", "http://[::1]:5004"]) {
+    assert.equal(normalizeMobileApiBaseUrl(url), url);
+  }
+
+  for (const url of [
+    "http://:@localhost:@evil.com",
+    "http://a@localhost:@evil.com",
+    "http://a:@127.0.0.1:@evil.com:80",
+    "http://localhost.evil.com",
+    "http://192.168.1.10:65536",
+    "http://192.168.1.10:0",
+    "http://192.168.1.10:",
+    "http://192.168.1.10:123456",
+    "HTTP:evil.com",
+    "http://LOCALHOST:5004",
+    "http://8.8.8.8:5004",
+    "http://172.32.0.1",
+    "http://172.15.0.1",
+    "http://example.com",
+    "http://192.168.1.5.evil.com",
+    "http://evil.com/@192.168.1.5",
+    "http://user@192.168.1.5",
+    "http://192.168.1.5\\@evil.com",
+    "http://010.0.0.1:5004",
+    "http://192.168.1.256",
+    "http://192.168.1.5.",
+    "http://0xC0.0xA8.1.1"
+  ]) {
+    // The raw-string check must reject these itself: Node's URL alone would already refuse most.
+    assert.equal(isAllowedMobileHttpBaseUrl(url.replace(/^HTTP:/, "http:")), false, url);
+    assert.throws(() => normalizeMobileApiBaseUrl(url), /must use HTTPS \(HTTP is allowed only/, url);
+  }
+  assert.equal(isAllowedMobileHttpBaseUrl("http://192.168.1.10:65535/api"), true);
 });
 
 function testHeaders(value: unknown): Headers {

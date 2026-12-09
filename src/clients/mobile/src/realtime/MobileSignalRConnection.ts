@@ -1,4 +1,4 @@
-import { HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
+import { HttpTransportType, HubConnectionBuilder, type HubConnection } from "@microsoft/signalr";
 import { decodeSignalREventEnvelope } from "@jarvis/contracts-ts";
 import type { MobileApiSession } from "../session/MobileApiSession";
 import type { MobileSignalREvent, MobileTaskNotificationFeed } from "../feed/MobileTaskNotificationFeed";
@@ -146,7 +146,11 @@ export function createProductionMobileSignalRConnection(
 
 function createHubConnection(baseUrl: string, session: MobileApiSession): MobileHubConnection {
   const connection: HubConnection = new HubConnectionBuilder()
-    .withUrl(new URL("/hubs/client", baseUrl).toString(), {
+    // RN's URL rejects some valid private IPv4 string bases (last octet 0/255); a URL-object base skips that check.
+    .withUrl(new URL("/hubs/client", new URL(baseUrl)).toString(), {
+      // Negotiation appends to URL.pathname, which has no setter in React Native, so connect over WebSockets directly.
+      skipNegotiation: true,
+      transport: HttpTransportType.WebSockets,
       accessTokenFactory: async () => {
         if (!session.accessTokenValue && !await session.refresh()) {
           throw new Error("A mobile access token is required for SignalR.");

@@ -369,6 +369,15 @@ jobs:
           fi
           test -d "$ANDROID_SDK_ROOT/ndk/27.1.12297006"
 
+      - name: Build shared contracts package
+        run: pnpm --filter @jarvis/contracts-ts build
+
+      - name: Build shared realtime agent package
+        run: pnpm --filter @jarvis/realtime-agent build
+
+      - name: Build shared API client package
+        run: pnpm --filter @jarvis/api-client-ts build
+
       - name: Build Android debug application
         working-directory: src/clients/mobile/android
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
@@ -379,6 +388,23 @@ jobs:
         with:
           name: jarvis-phase9a-android-debug
           path: src/clients/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build Android release application
+        working-directory: src/clients/mobile/android
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon --stacktrace
+
+      - name: Verify release APK embeds the JS bundle
+        working-directory: src/clients/mobile/android
+        run: unzip -l app/build/outputs/apk/release/app-release.apk assets/index.android.bundle
+
+      - name: Upload Android release application
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-android-release
+          path: src/clients/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
 

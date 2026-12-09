@@ -23,6 +23,37 @@ test("MobileLogoutCoordinator revokes before clearing mobile state", async () =>
   ]);
 });
 
+test("MobileLogoutCoordinator runs again after a successful logout", async () => {
+  const calls: string[] = [];
+  const coordinator = new MobileLogoutCoordinator({
+    revoke: async () => { calls.push("revoke"); },
+    stopVoice: async () => undefined,
+    disconnectSignalR: async () => undefined,
+    clearFeed: () => undefined,
+    clearCredentials: async () => { calls.push("clear-credentials"); }
+  });
+
+  await coordinator.logout();
+  await coordinator.logout();
+  assert.deepEqual(calls, ["revoke", "clear-credentials", "revoke", "clear-credentials"]);
+});
+
+test("MobileLogoutCoordinator shares one run between concurrent callers", async () => {
+  let revokes = 0;
+  const coordinator = new MobileLogoutCoordinator({
+    revoke: async () => { revokes++; },
+    stopVoice: async () => undefined,
+    disconnectSignalR: async () => undefined,
+    clearFeed: () => undefined,
+    clearCredentials: async () => undefined
+  });
+
+  const first = coordinator.logout();
+  assert.equal(coordinator.logout(), first);
+  await first;
+  assert.equal(revokes, 1);
+});
+
 test("MobileLogoutCoordinator treats an already invalid session as terminal logout", async () => {
   const calls: string[] = [];
   const coordinator = new MobileLogoutCoordinator({

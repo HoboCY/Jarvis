@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Button, Linking, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { RealtimeSession } from "@openai/agents-realtime";
 import { createVoicePlaybackAgent, voiceInputConfig, type VoiceTurnBackend, type VoiceTurnReceipt } from "@jarvis/realtime-agent";
-import { MobileApiError, MobileApiSession } from "./src/session/MobileApiSession";
+import { MobileApiError, MobileApiSession, normalizeMobileApiBaseUrl } from "./src/session/MobileApiSession";
 import { KeychainMobileApiBaseUrlStore, KeychainMobileCredentialStore, type MobileApiBaseUrlStore } from "./src/session/keychainCredentialStore";
 import { MobileConversationController } from "./src/conversation/MobileConversationController";
 import {
@@ -43,7 +43,7 @@ type MobileServices = {
   voice: VoiceSessionCoordinator;
   lifecycle: MobileLifecycleController;
   endpointStore: MobileApiBaseUrlStore;
-  configureBaseUrl: (value: string) => void;
+  configureBaseUrl: (value: string) => string;
   muteVoice: (muted: boolean) => void;
   interruptVoice: () => void;
   registerVoiceSession: (session: RealtimeSession, realtimeSessionId: string, turns: VoiceTurnBackend, attempt?: VoiceSessionAttempt) => Promise<void>;
@@ -191,7 +191,9 @@ function createServices(): MobileServices {
     endpointStore,
     configureBaseUrl: value => {
       session.setBaseUrl(value);
-      signalR.setBaseUrl(value);
+      // SignalR gets the session's normalized URL, never the raw input (query strings would break the Hub URL).
+      signalR.setBaseUrl(session.apiBaseUrl);
+      return session.apiBaseUrl;
     },
     muteVoice: muted => voiceBinding?.session.mute(muted),
     interruptVoice: () => voiceBinding?.session.interrupt(),
@@ -216,7 +218,6 @@ export default function App(): React.JSX.Element {
   const [conversationId, setConversationId] = useState<string>();
   const [preferredDeviceId, setPreferredDeviceId] = useState<string>();
   const [desktopDevices, setDesktopDevices] = useState<MobileSafeDevice[]>([]);
-  const [mobileDeviceId, setMobileDeviceId] = useState<string>();
   const [taskGoal, setTaskGoal] = useState("");
   const [taskAllowedRoot, setTaskAllowedRoot] = useState("");
   const [taskBusy, setTaskBusy] = useState(false);
@@ -392,20 +393,18 @@ export default function App(): React.JSX.Element {
         return;
       }
       if (!value) {
-        setStatus("请先输入 Control Plane HTTPS 地址。");
+        setStatus("请先输入 Control Plane 地址。");
         return;
       }
-      services.configureBaseUrl(value);
-      setApiBaseUrl(value);
-      setApiBaseUrlInput(value);
+      const normalized = services.configureBaseUrl(value);
+      setApiBaseUrl(normalized);
+      setApiBaseUrlInput(normalized);
       setEndpointReady(true);
       await services.lifecycle.start();
       if (!effectActive) {
         return;
       }
       try {
-        const devices = await services.session.getJson<{ items: MobileSafeDevice[] }>("/api/v1/devices?deviceType=mobile");
-        setMobileDeviceId(devices.items.find(device => device.status !== "disabled")?.deviceId);
         await loadDesktopDevices();
         await refreshEmailAccounts();
       } catch {
@@ -479,17 +478,16 @@ export default function App(): React.JSX.Element {
 
   async function saveApiBaseUrl(): Promise<void> {
     try {
-      const normalized = apiBaseUrlInput.trim();
-      services.session.setBaseUrl(normalized);
+      // Validate first; teardown still talks to the old URL so the old token never reaches the new host.
+      const normalized = normalizeMobileApiBaseUrl(apiBaseUrlInput);
       await services.voice.stop();
       await services.stopVoice().catch(() => undefined);
       await services.signalR.disconnect();
       await services.session.clearCredentials();
       await services.endpointStore.save(normalized);
       services.configureBaseUrl(normalized);
-      setApiBaseUrl(normalized.replace(/\/$/, ""));
-      setApiBaseUrlInput(normalized.replace(/\/$/, ""));
-      setMobileDeviceId(undefined);
+      setApiBaseUrl(normalized);
+      setApiBaseUrlInput(normalized);
       setConversationId(undefined);
       setVoiceReplies([]);
       setMessages([]);
@@ -505,17 +503,22 @@ export default function App(): React.JSX.Element {
 
   async function pair(): Promise<void> {
     if (!endpointReady || !apiBaseUrl) {
-      setStatus("请先输入 Control Plane HTTPS 地址。");
+      setStatus("请先输入 Control Plane 地址。");
+      return;
+    }
+    // The pairing code is for the address in the box; until it is saved the session still points at the old one.
+    if (apiBaseUrlInput.trim() !== apiBaseUrl) {
+      setStatus("请先保存 Control Plane 地址。");
       return;
     }
     setStatus("配对中…");
     try {
-      const mobileSession = await services.session.exchange(pairingCode, {
-        deviceName: "Jarvis Mobile",
+      await services.session.exchange(pairingCode, {
+        // Unique per pairing: the backend creates a device per exchange and (UserId, Name) is unique, so a reused name returns 500.
+        deviceName: `Jarvis Mobile ${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`,
         platform: Platform.OS,
         capabilities: ["microphone", "notifications"]
       });
-      setMobileDeviceId(mobileSession.deviceId);
       await services.feed.refresh();
       await services.lifecycle.recoverForeground();
       setStatus("已配对");
@@ -704,13 +707,13 @@ export default function App(): React.JSX.Element {
         await services.audio.start();
         attempt.checkpoint();
 
-        const currentMobileDeviceId = mobileDeviceId ?? (await services.session.getJson<{ items: MobileSafeDevice[] }>("/api/v1/devices?deviceType=mobile")).items
-          .find(device => device.status !== "disabled")?.deviceId;
+        // This phone's own device ID from the session, not a device-list pick: re-pairing leaves older mobile devices behind.
+        if (!services.session.deviceId) await services.session.refresh();
+        const currentMobileDeviceId = services.session.deviceId;
         attempt.checkpoint();
         if (!currentMobileDeviceId) {
           throw new Error("请先完成 Mobile 配对。");
         }
-        setMobileDeviceId(currentMobileDeviceId);
         const secret = await services.session.postJson<{
           realtimeSessionId: string;
           instructions: string;
@@ -787,7 +790,6 @@ export default function App(): React.JSX.Element {
       setMessages([]);
       setLastTurnTiming(undefined);
       setConversationId(undefined);
-      setMobileDeviceId(undefined);
       setDesktopDevices([]);
       setPreferredDeviceId(undefined);
       setVoiceSessionId(undefined);
@@ -818,14 +820,14 @@ export default function App(): React.JSX.Element {
         <TextInput
           value={apiBaseUrlInput}
           onChangeText={setApiBaseUrlInput}
-          placeholder="https://your-control-plane.example.com"
+          placeholder="http://192.168.1.10:5004 或 https://…"
           style={styles.input}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
         />
         <Button title="保存 Control Plane 地址" onPress={() => void saveApiBaseUrl()} />
-        <Text style={styles.hint}>物理手机请填写可达的 HTTPS 地址；127.0.0.1 仅供模拟器/开发机回环测试。</Text>
+        <Text style={styles.hint}>同一 Wi-Fi 下可填写电脑的局域网地址（如 http://192.168.1.10:5004）；公网地址必须使用 HTTPS；127.0.0.1 仅供模拟器/开发机回环测试。</Text>
         <View style={styles.row}>
           <TextInput value={pairingCode} onChangeText={setPairingCode} placeholder="输入 Desktop 配对码" style={styles.input} secureTextEntry />
           <Button title="配对" onPress={() => void pair()} />
