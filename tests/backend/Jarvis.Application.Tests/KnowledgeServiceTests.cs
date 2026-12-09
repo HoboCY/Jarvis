@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Jarvis.Application.Knowledge;
 using Jarvis.Contracts;
@@ -57,7 +58,7 @@ public sealed class KnowledgeServiceTests
         sb.AppendLine("## 混合检索");
         for (var i = 0; i < 20; i++)
         {
-            sb.AppendLine($"第 {i} 段详细说明：SQLite FTS5 与向量检索通过 RRF 融合排序，确保中文和英文都能准确召回。");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"第 {i} 段详细说明：SQLite FTS5 与向量检索通过 RRF 融合排序，确保中文和英文都能准确召回。");
             sb.AppendLine();
         }
 
