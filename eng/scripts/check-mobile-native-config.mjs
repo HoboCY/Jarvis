@@ -48,6 +48,16 @@ for (const permission of [
 if (manifest.includes('android:usesCleartextTraffic="true"')) {
   fail("Android cleartext traffic must not be enabled unconditionally.");
 }
+// ADR-022: cleartext is opened by the network security config and scoped by normalizeMobileApiBaseUrl.
+if (!manifest.includes('android:networkSecurityConfig="@xml/network_security_config"')) {
+  fail("Android manifest must reference @xml/network_security_config.");
+}
+const networkSecurityConfig = await readFile(
+  join(mobileRoot, "android/app/src/main/res/xml/network_security_config.xml"),
+  "utf8");
+if (networkSecurityConfig.includes('<certificates src="user"')) {
+  fail("Android network security config must not trust user-installed certificates.");
+}
 
 const infoPlist = await readFile(join(mobileRoot, "ios/JarvisMobile/Info.plist"), "utf8");
 for (const key of ["NSMicrophoneUsageDescription", "NSBluetoothAlwaysUsageDescription"]) {

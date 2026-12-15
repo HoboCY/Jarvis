@@ -15,9 +15,9 @@ export class MobileLogoutCoordinator {
   public constructor(private readonly runtime: MobileLogoutRuntime) {}
 
   public logout(): Promise<void> {
-    this.logoutPromise ??= this.executeLogout().catch(error => {
+    // Concurrent callers share one run; once it settles a later logout (e.g. after re-pairing) runs again.
+    this.logoutPromise ??= this.executeLogout().finally(() => {
       this.logoutPromise = undefined;
-      throw error;
     });
     return this.logoutPromise;
   }
